@@ -88,7 +88,7 @@ Phantom remains the cryptographic signing boundary. Stocklana never takes or sto
 | Mainnet claims | PRODUCTION PATH | confirmed claim signature |
 | Devnet faucet | LIVE EXTERNAL PATH | faucet response/signature |
 | Pyth / PreStocks automatic resolution | NEXT | deterministic observation + governance policy |
-| User / volume / fee analytics | NEXT | indexed on-chain metrics |
+| User / volume / fee analytics | PARTIAL / RPC-DERIVED | selected-market receipt scan; full-history indexer still required |
 | OrbitFlare RPC/WebSocket | CONFIGURABLE | production credentials + runtime setting |
 
 A code path being production-capable is not the same as claiming that the user's wallet has already executed it. Stocklana records and displays actual signatures when execution occurs.
@@ -113,3 +113,10 @@ PREDICT's own mainnet documentation states that its current deployment has centr
 - Add burner-wallet / frictionless onboarding.
 - Configure OrbitFlare mainnet RPC/WebSocket during the event.
 - Add automated receipt-gated browser acceptance tests.
+
+
+## Receipt-derived traction proof
+
+The Play rail includes a **Scan activity** control for the selected PREDICT market. It reads confirmed Solana signatures touching the market PDA, parses successful PREDICT swap transactions, counts unique transaction signers, reconstructs observed collateral flow from owner-level USDC token-balance deltas, and applies the protocol swap-fee basis points to produce an explicitly labeled estimated fee figure.
+
+The browser scan is intentionally bounded to the most recent 100 signatures for responsiveness. It is not presented as an all-time protocol indexer. For final judging, preserve the market address, scan depth, scan timestamp and explorer-verifiable receipts alongside the displayed figures.
