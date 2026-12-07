@@ -15,9 +15,11 @@ def main():
     p.add_argument('--market',required=True)
     p.add_argument('--max-signatures',type=int,default=250)
     p.add_argument('--before',default=None)
+    p.add_argument('--full-history',action='store_true')
+    p.add_argument('--max-pages',type=int,default=20)
     p.add_argument('--evidence-limit',type=int,default=25)
     a=p.parse_args()
-    result=predict_indexer.sync_market(a.cluster,a.market,a.max_signatures,a.before)
+    result=(predict_indexer.sync_market_history(a.cluster,a.market,a.max_signatures,a.max_pages) if a.full_history else predict_indexer.sync_market(a.cluster,a.market,a.max_signatures,a.before))
     evidence=predict_indexer.evidence(a.cluster,a.market,a.evidence_limit)
     print(json.dumps({'sync':result,'evidence':evidence},indent=2))
 
