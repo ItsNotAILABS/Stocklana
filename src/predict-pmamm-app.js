@@ -529,11 +529,101 @@ async function refreshMarket() {
   render();
 }
 
+
+function ownerUsdcDeltas(meta) {
+  const mint = cfg().collateralMint;
+  const deltas = new Map();
+  for (const row of meta?.preTokenBalances || []) {
+    if (row.mint !== mint || !row.owner) continue;
+    deltas.set(row.owner, (deltas.get(row.owner) || 0) - Number(row.uiTokenAmount?.amount || 0));
+  }
+  for (const row of meta?.postTokenBalances || []) {
+    if (row.mint !== mint || !row.owner) continue;
+    deltas.set(row.owner, (deltas.get(row.owner) || 0) + Number(row.uiTokenAmount?.amount || 0));
+  }
+  return [...deltas.entries()].map(([owner, raw]) => ({ owner, raw }));
+}
+
+function isPredictSwapTransaction(tx) {
+  if (!tx?.meta || tx.meta.err) return false;
+  const logs = tx.meta.logMessages || [];
+  const hasProgram = logs.some((line) => String(line).includes(PROGRAM_ID));
+  const hasSwap = logs.some((line) => /Instruction:\s*Swap/i.test(String(line)) || /\bswap\b/i.test(String(line)));
+  return hasProgram && hasSwap;
+}
+
+async function scanMarketTraction() {
+  try {
+    await ensureClient();
+    const state = readState();
+    if (!state.marketPda) throw new Error("select_a_market_first");
+    const market = new PublicKey(state.marketPda);
+    const limit = 100;
+    setStatus("Scanning confirmed Solana receipts for selected-market traction...", true);
+    const signatures = await connection.getSignaturesForAddress(market, { limit }, "confirmed");
+    let trades = 0;
+    let observedRaw = 0;
+    const signers = new Set();
+
+    for (let i = 0; i < signatures.length; i += 12) {
+      const rows = await Promise.all(signatures.slice(i, i + 12).map((row) =>
+        connection.getParsedTransaction(row.signature, {
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: 0,
+        }).catch(() => null)
+      ));
+      for (const tx of rows) {
+        if (!isPredictSwapTransaction(tx)) continue;
+        trades += 1;
+        for (const key of tx.transaction?.message?.accountKeys || []) {
+          if (key?.signer && key.pubkey) signers.add(key.pubkey.toString());
+        }
+        const largestOwnerMove = ownerUsdcDeltas(tx.meta).reduce(
+          (max, row) => Math.max(max, Math.abs(row.raw)),
+          0
+        );
+        observedRaw += largestOwnerMove;
+      }
+    }
+
+    const observedUsdcFlow = observedRaw / MICRO_USDC;
+    const estimatedSwapFees = observedUsdcFlow * Number(SWAP_FEE_BPS) / 10_000;
+    writeState({ traction: {
+      source: "solana-confirmed-receipts",
+      market: state.marketPda,
+      signaturesScanned: signatures.length,
+      successfulSwaps: trades,
+      uniqueSigners: signers.size,
+      observedUsdcFlow,
+      estimatedSwapFees,
+      feeBps: Number(SWAP_FEE_BPS),
+      scannedAt: new Date().toISOString(),
+    }});
+    setStatus("Traction scan complete: " + trades + " successful swaps across " + signers.size + " signers.");
+    render();
+  } catch (error) {
+    setStatus("Traction scan failed: " + String(error?.message || error));
+  } finally {
+    const rail = el("predictPmAmmRail");
+    if (rail) rail.dataset.busy = "false";
+  }
+}
+
 function render() {
   if (!el("predictPmAmmRail")) return;
   const network = cfg();
   const state = readState();
   const snapshot = state.marketSnapshot || {};
+  const traction = state.traction || {};
+  text("predictMetricTrades", traction.successfulSwaps ?? "—");
+  text("predictMetricUsers", traction.uniqueSigners ?? "—");
+  text("predictMetricVolume", traction.observedUsdcFlow != null ? "$" + Number(traction.observedUsdcFlow).toLocaleString(undefined,{maximumFractionDigits:2}) : "—");
+  text("predictMetricFees", traction.estimatedSwapFees != null ? "$" + Number(traction.estimatedSwapFees).toLocaleString(undefined,{maximumFractionDigits:4}) : "—");
+  text("predictMetricDepth", traction.signaturesScanned != null ? String(traction.signaturesScanned) + " tx" : "—");
+  text("predictMetricNote", traction.scannedAt
+    ? "Receipt-derived at " + new Date(traction.scannedAt).toLocaleString() + ". Observed flow uses the largest owner-level USDC collateral delta per successful swap."
+    : "Select a market and scan. Metrics come from successful Solana transactions touching that market; they are not seeded analytics.");
+
   const provider = window.phantom?.solana || window.solana;
   const wallet = provider?.publicKey?.toString?.() || state.wallet || "";
 
@@ -595,6 +685,7 @@ el("predictResolveYesBtn")?.addEventListener("click", () => resolve("yes"));
 el("predictResolveNoBtn")?.addEventListener("click", () => resolve("no"));
 el("predictClaimBtn")?.addEventListener("click", claimWinnings);
 el("predictRefreshBtn")?.addEventListener("click", refreshMarket);
+el("predictAnalyticsBtn")?.addEventListener("click", scanMarketTraction);
 el("predictTradeAmount")?.addEventListener("change", () => { text("predictQuote", "Quote refreshes when you trade."); });
 el("predictSellAmount")?.addEventListener("change", () => { text("predictQuote", "Quote refreshes when you sell."); });
 
