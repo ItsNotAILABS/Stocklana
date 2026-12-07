@@ -221,6 +221,21 @@
           </div>
           <div class="predict-network-notice" id="predictNetworkNotice">MAINNET · real SOL + Circle USDC.</div>
 
+          <div class="predict-traction">
+            <div class="predict-traction-head">
+              <div><small>ON-CHAIN TRACTION PROOF</small><b>Measure the selected market from Solana receipts.</b></div>
+              <button class="ghost" id="predictAnalyticsBtn">Scan activity</button>
+            </div>
+            <div class="predict-traction-grid">
+              <div><small>SUCCESSFUL SWAPS</small><b id="predictMetricTrades">—</b></div>
+              <div><small>UNIQUE SIGNERS</small><b id="predictMetricUsers">—</b></div>
+              <div><small>OBSERVED USDC FLOW</small><b id="predictMetricVolume">—</b></div>
+              <div><small>EST. SWAP FEES</small><b id="predictMetricFees">—</b></div>
+              <div><small>SCAN DEPTH</small><b id="predictMetricDepth">—</b></div>
+            </div>
+            <p id="predictMetricNote">Select a market and scan. Metrics are reconstructed from successful Solana transactions touching that market; they are evidence, not seeded analytics.</p>
+          </div>
+
           <div class="predict-proof-grid">
             <div><small>PROGRAM</small><b id="predictProgramId">Loading...</b></div>
             <div><small>COLLATERAL</small><b id="predictCollateralMint">Loading...</b></div>
