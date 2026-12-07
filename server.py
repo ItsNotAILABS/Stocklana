@@ -31,6 +31,7 @@ commerce=loadmod('commerce','commerce.py')
 money_router=loadmod('money_router','money_router.py')
 prestock_object=loadmod('prestock_object','prestock_object.py')
 challenges=loadmod('challenges','challenges.py')
+predict_indexer=loadmod('predict_indexer','predict_indexer.py')
 
 SNAPSHOT=json.loads((ROOT/'data'/'prestocks-snapshot.json').read_text())
 USDC_MINT=os.getenv('STOCKLANA_USDC_MINT','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v')
@@ -172,6 +173,11 @@ class Handler(SimpleHTTPRequestHandler):
         if path=='/api/cmesh/config':
             return self.send_json({'name':'CipherMesh','symbol':'CMESH','role':'Stocklana platform token','isPreStock':False,'chain':'Robinhood Chain','chainId':CMESH_CHAIN_ID,'origin':'Pons','tokenAddress':CMESH_ADDRESS or None,'factory':CMESH_PONS_FACTORY,'explorer':'https://robinhoodchain.blockscout.com'})
         if path=='/api/health': return self.send_json({'ok':True,'service':'stocklana','mode':'market-clearing-vault','marketLifecycle':['create','quote','trade','transfer-position','resolve','redeem'],'finance':['vault','internal-transfer','receipts','onramp-routing'],'crypto':pq_crypto.public_metadata()})
+        if path=='/api/predict/indexer': return self.send_json(predict_indexer.capabilities())
+        if path=='/api/predict/indexer/markets': return self.send_json({'markets':predict_indexer.list_markets((qs.get('cluster') or [None])[0])})
+        if path.startswith('/api/predict/indexer/market/'):
+            market=urllib.parse.unquote(path.rsplit('/',1)[-1]); cluster=(qs.get('cluster') or ['mainnet-beta'])[0]; limit=(qs.get('limit') or ['50'])[0]
+            return self.send_json(predict_indexer.evidence(cluster,market,limit))
         if path=='/api/systems': return self.send_json({'count':9,'systems':[{'id':'markets','name':'PreStocks Market Factory','status':'active'},{'id':'clearing','name':'PARRALAX-derived Clearing Layer','status':'active'},{'id':'vault','name':'Stocklana Vault','status':'active'},{'id':'accounting','name':'Double-entry Financial Token Digest','status':'active'},{'id':'token-profiles','name':'V2 Token-2022 Financial Receipts','status':'wallet-signature-ready'},{'id':'solana','name':'Solana Wallet Rail','status':'client-ready'},{'id':'launcher','name':'Launch Router','status':'active'},{'id':'oracle','name':'Settlement Oracle','status':'adapter-ready'},{'id':'proof','name':'Phantasma PQ Receipts','status':'active'}]})
         if path=='/api/challenges':
             mine=(qs.get('mine') or ['0'])[0]=='1'
@@ -274,6 +280,11 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e: return self.send_json({'error':'invalid_json','detail':str(e)},400)
         p=urllib.parse.urlparse(self.path).path
         try:
+            if p=='/api/predict/indexer/sync':
+                expected=os.getenv('STOCKLANA_INDEXER_TOKEN',''); supplied=self.headers.get('X-Stocklana-Indexer','')
+                if expected and not secrets.compare_digest(supplied,expected): return self.send_json({'error':'indexer_unauthorized'},401)
+                if not expected and os.getenv('STOCKLANA_DEV_INDEXER')!='1': return self.send_json({'error':'indexer_not_configured'},503)
+                return self.send_json(predict_indexer.sync_market(payload.get('cluster','mainnet-beta'),payload.get('market'),payload.get('maxSignatures',250),payload.get('before')))
             if p=='/api/auth/challenge': return self.send_json(auth.challenge(payload.get('wallet')),201)
             if p=='/api/auth/verify': return self.send_json(auth.verify(payload.get('wallet'),payload.get('nonce'),payload.get('signature')),201)
             if p=='/api/auth/agent':
