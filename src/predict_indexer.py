@@ -194,14 +194,21 @@ def _market_record(db, cluster, market):
     clusters = db.setdefault("clusters", {})
     c = clusters.setdefault(cluster, {"markets": {}})
     markets = c.setdefault("markets", {})
-    return markets.setdefault(market, {
+    record = markets.setdefault(market, {
         "market": market,
         "cluster": cluster,
         "events": {},
+        "seenSignatures": {},
         "firstIndexedAt": int(time.time() * 1000),
         "lastIndexedAt": None,
         "ledgerHead": "0" * 128,
+        "historyCursor": None,
+        "historyComplete": False,
     })
+    record.setdefault("seenSignatures", {})
+    record.setdefault("historyCursor", None)
+    record.setdefault("historyComplete", False)
+    return record
 
 
 def summarize_record(record):
@@ -234,6 +241,9 @@ def summarize_record(record):
         "lastIndexedAt": (record or {}).get("lastIndexedAt"),
         "ledgerHead": (record or {}).get("ledgerHead"),
         "metricStatus": "RECEIPT_DERIVED",
+        "historyComplete": bool((record or {}).get("historyComplete")),
+        "historyCursor": (record or {}).get("historyCursor"),
+        "seenSignatures": len((record or {}).get("seenSignatures", {})),
         "volumeMethod": "sum(abs(owner collateral deltas))/2 per successful swap",
     }
 
@@ -297,7 +307,7 @@ def sync_market(cluster, market, max_signatures=250, before=None):
     with LOCK:
         db = _load()
         record = _market_record(db, cfg["cluster"], market)
-        existing = set(record.get("events", {}).keys())
+        existing = set(record.get("seenSignatures", {}).keys()) | set(record.get("events", {}).keys())
 
     unseen = [row["signature"] for row in candidates if row["signature"] not in existing]
     fetched = []
@@ -317,9 +327,13 @@ def sync_market(cluster, market, max_signatures=250, before=None):
         db = _load()
         record = _market_record(db, cfg["cluster"], market)
         events = record.setdefault("events", {})
+        seen = record.setdefault("seenSignatures", {})
         added = 0
         ignored = 0
         for signature, tx in fetched:
+            if not tx:
+                continue
+            seen[signature] = {"at": int(time.time() * 1000)}
             event = event_from_transaction(cfg["cluster"], market, signature, tx)
             if not event:
                 ignored += 1
@@ -338,11 +352,114 @@ def sync_market(cluster, market, max_signatures=250, before=None):
             "oldestReturnedSignature": candidates[-1]["signature"] if candidates else None,
             "newestReturnedSignature": candidates[0]["signature"] if candidates else None,
         }
+        record["historyCursor"] = candidates[-1]["signature"] if candidates else record.get("historyCursor")
+        if len(candidates) < max_signatures:
+            record["historyComplete"] = True
         record["ledgerHead"] = _rebuild_commitments(events)
         _save(db)
         result = summarize_record(record)
         result["scan"] = record["lastScan"]
         return result
+
+
+def sync_market_history(cluster, market, page_size=250, max_pages=20, reset=False):
+    cfg = _cluster(cluster)
+    market = str(market or "").strip()
+    if not market:
+        raise ValueError("missing_predict_market")
+    page_size = max(1, min(MAX_PUBLIC_SIGNATURES, int(page_size or MAX_PUBLIC_SIGNATURES)))
+    max_pages = max(1, min(100, int(max_pages or 20)))
+    if reset:
+        with LOCK:
+            db = _load()
+            record = _market_record(db, cfg["cluster"], market)
+            record["historyCursor"] = None
+            record["historyComplete"] = False
+            _save(db)
+
+    pages = []
+    for _ in range(max_pages):
+        with LOCK:
+            db = _load()
+            record = _market_record(db, cfg["cluster"], market)
+            if record.get("historyComplete"):
+                break
+            cursor = record.get("historyCursor")
+        result = sync_market(cfg["cluster"], market, page_size, cursor)
+        pages.append(result.get("scan") or {})
+        scan = result.get("scan") or {}
+        if not scan.get("returnedSignatures") or scan.get("returnedSignatures", 0) < page_size:
+            break
+        next_cursor = scan.get("oldestReturnedSignature")
+        if not next_cursor or next_cursor == cursor:
+            break
+
+    out = summary(cfg["cluster"], market)
+    out["historyRun"] = {
+        "pagesAttempted": len(pages),
+        "pageSize": page_size,
+        "maxPages": max_pages,
+        "historyComplete": out.get("historyComplete", False),
+        "cursor": out.get("historyCursor"),
+        "scans": pages,
+    }
+    return out
+
+
+def aggregate(cluster=None):
+    rows = list_markets(cluster)
+    traders = set()
+    actions = {}
+    for row in rows:
+        traders.update(row.get("uniqueSwapSignerAddresses") or [])
+        for kind, count in (row.get("actions") or {}).items():
+            actions[kind] = actions.get(kind, 0) + int(count or 0)
+    return {
+        "cluster": _cluster(cluster)["cluster"] if cluster else "all",
+        "marketCount": len(rows),
+        "historyCompleteMarkets": sum(1 for row in rows if row.get("historyComplete")),
+        "indexedTransactions": sum(int(row.get("indexedTransactions") or 0) for row in rows),
+        "successfulTransactions": sum(int(row.get("successfulTransactions") or 0) for row in rows),
+        "successfulSwaps": sum(int(row.get("successfulSwaps") or 0) for row in rows),
+        "uniqueSwapSigners": len(traders),
+        "grossObservedCollateralFlow": sum(float(row.get("grossObservedCollateralFlow") or 0) for row in rows),
+        "estimatedSwapFees": sum(float(row.get("estimatedSwapFees") or 0) for row in rows),
+        "feeBps": SWAP_FEE_BPS,
+        "actions": actions,
+        "metricStatus": "RECEIPT_DERIVED",
+        "markets": rows,
+    }
+
+
+def sync_markets(cluster, markets, full_history=False, page_size=250, max_pages=20):
+    unique = []
+    seen = set()
+    for market in markets or []:
+        value = str(market or "").strip()
+        if value and value not in seen:
+            seen.add(value)
+            unique.append(value)
+    if not unique:
+        raise ValueError("missing_predict_markets")
+    if len(unique) > 100:
+        raise ValueError("too_many_predict_markets")
+    results = []
+    for market in unique:
+        try:
+            if full_history:
+                results.append({"market": market, "ok": True, "result": sync_market_history(cluster, market, page_size, max_pages)})
+            else:
+                results.append({"market": market, "ok": True, "result": sync_market(cluster, market, page_size)})
+        except Exception as exc:
+            results.append({"market": market, "ok": False, "error": str(exc)})
+    return {
+        "cluster": _cluster(cluster)["cluster"],
+        "requestedMarkets": len(unique),
+        "succeeded": sum(1 for row in results if row.get("ok")),
+        "failed": sum(1 for row in results if not row.get("ok")),
+        "results": results,
+        "aggregate": aggregate(cluster),
+    }
 
 
 def list_markets(cluster=None):
@@ -366,5 +483,8 @@ def capabilities():
         "commitmentChain": "BLAKE2b-512",
         "swapFeeBps": SWAP_FEE_BPS,
         "publicSyncLimit": MAX_PUBLIC_SIGNATURES,
+        "fullHistoryPagination": True,
+        "multiMarketFanout": True,
+        "aggregateMetrics": True,
         "database": str(DB.relative_to(ROOT)),
     }
