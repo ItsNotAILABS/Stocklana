@@ -70,3 +70,28 @@ These metrics are **receipt-derived**, not seeded. They should not be described 
 - exact creator/protocol fee-account delta decoding
 - persistent scheduler/worker lane on Railway
 - market registry fan-out so new PREDICT markets are discovered and indexed automatically
+
+
+## Full-history and fan-out
+
+The indexer now supports durable cursor progression through signature history and multi-market fan-out.
+
+- `POST /api/predict/indexer/sync-history` continues a market from its persisted `historyCursor`.
+- `POST /api/predict/indexer/sync-markets` indexes a deduplicated list of market PDAs.
+- `GET /api/predict/indexer/aggregate?cluster=mainnet-beta` unions unique swap signers and sums indexed swaps, collateral flow and fee estimates across persisted markets.
+- Ignored/non-program signatures are stored in `seenSignatures` so repeated runs do not fetch the same irrelevant transaction forever.
+- `historyComplete` is only set when an RPC page returns fewer than the requested page size.
+
+CLI examples:
+
+```bash
+python3 scripts/index_predict_market.py --cluster mainnet-beta --market <PDA> --full-history --max-pages 20
+
+python3 scripts/index_predict_markets.py \
+  --cluster mainnet-beta \
+  --full-history \
+  --market <PDA_1> \
+  --market <PDA_2>
+```
+
+This still does not claim complete protocol history until every desired market has `historyComplete=true`.

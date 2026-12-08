@@ -67,3 +67,46 @@ assert events['sig1']['commitment']
 assert events['sig2']['prevCommitment']
 
 print(json.dumps({'status':'PASS','checks':12,'market':MARKET,'ledgerHead':head2},indent=2))
+
+
+# Pagination/dedup invariants.
+orig_rpc=idx._rpc
+orig_fetch=idx._fetch_transaction
+orig_db=idx.DB
+import tempfile
+tmp=tempfile.TemporaryDirectory()
+idx.DB=pathlib.Path(tmp.name)/'predict-index.json'
+pagination_calls=[]
+pages={
+  None:[{'signature':'p3'},{'signature':'p2'}],
+  'p2':[{'signature':'p1'}],
+}
+def fake_rpc(cluster,method,params,timeout=18):
+    assert method=='getSignaturesForAddress'
+    before=(params[1] or {}).get('before')
+    pagination_calls.append(before)
+    return pages.get(before,[])
+def fake_fetch(cluster,signature):
+    slot={'p1':1,'p2':2,'p3':3}[signature]
+    return signature,tx(slot=slot,success=True,swap=True)
+idx._rpc=fake_rpc
+idx._fetch_transaction=fake_fetch
+first=idx.sync_market_history('mainnet-beta',MARKET,page_size=2,max_pages=5,reset=True)
+assert first['historyComplete'] is True
+assert first['indexedTransactions']==3
+assert pagination_calls==[None,'p2']
+again=idx.sync_market_history('mainnet-beta',MARKET,page_size=2,max_pages=5)
+assert again['indexedTransactions']==3
+agg=idx.aggregate('mainnet-beta')
+assert agg['marketCount']==1
+assert agg['successfulSwaps']==3
+assert agg['uniqueSwapSigners']==1
+fan=idx.sync_markets('mainnet-beta',[MARKET,MARKET],False,2,1)
+assert fan['requestedMarkets']==1
+assert fan['succeeded']==1
+idx._rpc=orig_rpc
+idx._fetch_transaction=orig_fetch
+idx.DB=orig_db
+tmp.cleanup()
+
+print(json.dumps({'pagination':'PASS','calls':pagination_calls,'aggregateSwaps':agg['successfulSwaps']},indent=2))
