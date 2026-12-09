@@ -176,6 +176,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path=='/api/predict/indexer': return self.send_json(predict_indexer.capabilities())
         if path=='/api/predict/indexer/markets': return self.send_json({'markets':predict_indexer.list_markets((qs.get('cluster') or [None])[0])})
         if path=='/api/predict/indexer/aggregate': return self.send_json(predict_indexer.aggregate((qs.get('cluster') or [None])[0]))
+        if path=='/api/predict/indexer/registry': return self.send_json(predict_indexer.registry((qs.get('cluster') or ['mainnet-beta'])[0]))
         if path.startswith('/api/predict/indexer/market/'):
             market=urllib.parse.unquote(path.rsplit('/',1)[-1]); cluster=(qs.get('cluster') or ['mainnet-beta'])[0]; limit=(qs.get('limit') or ['50'])[0]
             return self.send_json(predict_indexer.evidence(cluster,market,limit))
@@ -281,6 +282,16 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e: return self.send_json({'error':'invalid_json','detail':str(e)},400)
         p=urllib.parse.urlparse(self.path).path
         try:
+            if p=='/api/predict/indexer/discover':
+                expected=os.getenv('STOCKLANA_INDEXER_TOKEN',''); supplied=self.headers.get('X-Stocklana-Indexer','')
+                if expected and not secrets.compare_digest(supplied,expected): return self.send_json({'error':'indexer_unauthorized'},401)
+                if not expected and os.getenv('STOCKLANA_DEV_INDEXER')!='1': return self.send_json({'error':'indexer_not_configured'},503)
+                return self.send_json(predict_indexer.discover_markets(payload.get('cluster','mainnet-beta')))
+            if p=='/api/predict/indexer/sync-discovered':
+                expected=os.getenv('STOCKLANA_INDEXER_TOKEN',''); supplied=self.headers.get('X-Stocklana-Indexer','')
+                if expected and not secrets.compare_digest(supplied,expected): return self.send_json({'error':'indexer_unauthorized'},401)
+                if not expected and os.getenv('STOCKLANA_DEV_INDEXER')!='1': return self.send_json({'error':'indexer_not_configured'},503)
+                return self.send_json(predict_indexer.sync_discovered(payload.get('cluster','mainnet-beta'),payload.get('fullHistory',False),payload.get('pageSize',250),payload.get('maxPages',20),payload.get('refresh',True)))
             if p=='/api/predict/indexer/sync-history':
                 expected=os.getenv('STOCKLANA_INDEXER_TOKEN',''); supplied=self.headers.get('X-Stocklana-Indexer','')
                 if expected and not secrets.compare_digest(supplied,expected): return self.send_json({'error':'indexer_unauthorized'},401)
