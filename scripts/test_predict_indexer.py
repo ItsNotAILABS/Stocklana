@@ -5,6 +5,8 @@ import pathlib
 import tempfile
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
+import sys
+sys.path.insert(0,str(ROOT/'src'))
 spec=importlib.util.spec_from_file_location('predict_indexer',ROOT/'src'/'predict_indexer.py')
 idx=importlib.util.module_from_spec(spec); spec.loader.exec_module(idx)
 
@@ -110,3 +112,79 @@ idx.DB=orig_db
 tmp.cleanup()
 
 print(json.dumps({'pagination':'PASS','calls':pagination_calls,'aggregateSwaps':agg['successfulSwaps']},indent=2))
+
+
+# Exact PREDICT swap decoding + fee semantics pinned to upstream source.
+import predict_protocol as proto
+
+def exact_tx(direction=0, amount=5_000_000):
+    keys=[
+      {'pubkey':TRADER,'signer':True,'writable':True},
+      {'pubkey':MARKET,'signer':False,'writable':True},
+      {'pubkey':USDC,'signer':False,'writable':False},
+      {'pubkey':'Yes11111111111111111111111111111111111111','signer':False,'writable':True},
+      {'pubkey':'No111111111111111111111111111111111111111','signer':False,'writable':True},
+      {'pubkey':MARKET,'signer':False,'writable':True},
+      {'pubkey':'UserUsdc1111111111111111111111111111111111','signer':False,'writable':True},
+      {'pubkey':'UserYes11111111111111111111111111111111111','signer':False,'writable':True},
+      {'pubkey':'UserNo111111111111111111111111111111111111','signer':False,'writable':True},
+      {'pubkey':proto.PROTOCOL_DAO,'signer':False,'writable':True},
+      {'pubkey':CREATOR,'signer':False,'writable':True},
+      {'pubkey':'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA','signer':False,'writable':False},
+      {'pubkey':proto.PROGRAM_ID,'signer':False,'writable':False},
+    ]
+    raw=proto.SWAP_DISCRIMINATOR+bytes([direction])+int(amount).to_bytes(8,'little')+(1).to_bytes(8,'little')
+    fee=proto.fee_of(amount)
+    dao=fee//2
+    creator=fee-dao
+    pre=[
+      {'mint':USDC,'owner':TRADER,'uiTokenAmount':{'amount':'10000000','decimals':6}},
+      {'mint':USDC,'owner':MARKET,'uiTokenAmount':{'amount':'1000000','decimals':6}},
+      {'mint':USDC,'owner':proto.PROTOCOL_DAO,'uiTokenAmount':{'amount':'0','decimals':6}},
+      {'mint':USDC,'owner':CREATOR,'uiTokenAmount':{'amount':'0','decimals':6}},
+    ]
+    post=[
+      {'mint':USDC,'owner':TRADER,'uiTokenAmount':{'amount':str(10_000_000-amount),'decimals':6}},
+      {'mint':USDC,'owner':MARKET,'uiTokenAmount':{'amount':str(1_000_000+(amount-fee)),'decimals':6}},
+      {'mint':USDC,'owner':proto.PROTOCOL_DAO,'uiTokenAmount':{'amount':str(dao),'decimals':6}},
+      {'mint':USDC,'owner':CREATOR,'uiTokenAmount':{'amount':str(creator),'decimals':6}},
+    ]
+    return {
+      'slot':999,'blockTime':1700000001,
+      'transaction':{'message':{'accountKeys':keys,'instructions':[{
+        'programId':proto.PROGRAM_ID,
+        'accounts':list(range(12)),
+        'data':proto.b58encode(raw)
+      }]}},
+      'meta':{
+        'err':None,
+        'logMessages':[f'Program {proto.PROGRAM_ID} invoke [1]','Program log: Instruction: Swap',f'Program {proto.PROGRAM_ID} success'],
+        'preTokenBalances':pre,
+        'postTokenBalances':post
+      }
+    }
+
+market_meta={'authority':CREATOR}
+et=idx.event_from_transaction('mainnet-beta',MARKET,'exact1',exact_tx(),market_meta)
+fa=et['feeAccounting']
+assert fa['status']=='EXACT'
+assert fa['grossUsdcRaw']==5_000_000
+assert fa['totalFeeRaw']==100_000
+assert fa['daoFeeRaw']==50_000 and fa['creatorFeeRaw']==50_000
+assert fa['daoVerified'] is True and fa['creatorVerified'] is True
+assert fa['fullyReceiptVerified'] is True
+assert abs(et['collateralGrossFlow']-5.0)<1e-9
+assert abs(et['feeEstimate']-0.1)<1e-9
+
+# YES<->NO carries no USDC fee.
+token_swap=idx.event_from_transaction('mainnet-beta',MARKET,'exact2',exact_tx(direction=4),market_meta)
+assert token_swap['feeAccounting']['status']=='EXACT'
+assert token_swap['feeAccounting']['totalFeeRaw']==0
+
+print(json.dumps({
+  'exactFeeSemantics':'PASS',
+  'sourceCommit':proto.SOURCE_COMMIT,
+  'feeRaw':fa['totalFeeRaw'],
+  'daoRaw':fa['daoFeeRaw'],
+  'creatorRaw':fa['creatorFeeRaw']
+},indent=2))
