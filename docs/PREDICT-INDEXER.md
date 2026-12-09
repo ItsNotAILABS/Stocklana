@@ -95,3 +95,43 @@ python3 scripts/index_predict_markets.py \
 ```
 
 This still does not claim complete protocol history until every desired market has `historyComplete=true`.
+
+
+## Automatic discovery and exact fee evidence
+
+The indexer now discovers PREDICT markets directly from Solana program accounts using the Anchor `Market` account discriminator and filters them to the configured collateral mint for the selected cluster.
+
+New routes:
+
+- `GET /api/predict/indexer/registry?cluster=mainnet-beta`
+- `POST /api/predict/indexer/discover`
+- `POST /api/predict/indexer/sync-discovered`
+
+Fee decoding is pinned to upstream PREDICT commit:
+
+`d5b407b6dbb83272e7dcd5b767270d5fd64786f1`
+
+For decoded swaps the indexer follows the deployed source semantics:
+
+- 2% fee on the USDC leg only.
+- `fee = floor(gross_usdc_raw * 200 / 10_000)`.
+- DAO share is `floor(total_fee / 2)`.
+- Creator share is the remainder.
+- YES↔NO swaps have no USDC fee.
+- If the market creator is the swapper, the creator half is retained rather than transferred.
+
+Every indexed swap records a `feeAccounting` evidence object. `fullyReceiptVerified=true` is only emitted when observed token-balance deltas agree with the decoded DAO/creator split. Ambiguous shapes are kept as `UNAVAILABLE` rather than promoted to exact evidence.
+
+## Worker mode
+
+`scripts/predict_indexer_worker.py` is the scheduler/container entry point. One-shot mode performs discovery and indexing once. `--watch` repeats the cycle at the configured interval.
+
+Recommended production environment:
+
+- `STOCKLANA_PREDICT_INDEXER_CLUSTER=mainnet-beta`
+- `STOCKLANA_PREDICT_INDEX_INTERVAL=60`
+- `STOCKLANA_PREDICT_PAGE_SIZE=250`
+- `STOCKLANA_PREDICT_MAX_PAGES=20`
+- dedicated RPC endpoint through `STOCKLANA_PREDICT_MAINNET_RPC_URL`
+
+The worker still requires persistent storage for `data/predict-index.json`; ephemeral container storage must not be called durable production history.

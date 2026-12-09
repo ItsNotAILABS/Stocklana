@@ -7,6 +7,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import predict_protocol
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
 DATA.mkdir(exist_ok=True)
@@ -141,7 +143,7 @@ def _signers(tx):
     return out
 
 
-def event_from_transaction(cluster, market, signature, tx):
+def event_from_transaction(cluster, market, signature, tx, market_meta=None):
     cfg = _cluster(cluster)
     if not tx:
         return None
@@ -153,6 +155,12 @@ def event_from_transaction(cluster, market, signature, tx):
     deltas, decimals = _owner_collateral_deltas(meta, cfg["collateralMint"])
     absolute = sum(abs(int(v)) for v in deltas.values())
     gross_raw = absolute // 2
+    kind = _action_kind(names)
+    exact = predict_protocol.exact_swap_economics(
+        tx, market, market_meta or {}, deltas, decimals, SWAP_FEE_BPS
+    ) if kind == "SWAP" else {"status":"NOT_APPLICABLE"}
+    exact_gross = exact.get("grossUsdc") if exact.get("status") == "EXACT" else None
+    exact_fee = exact.get("totalFee") if exact.get("status") == "EXACT" else None
     return {
         "signature": signature,
         "cluster": cfg["cluster"],
@@ -160,16 +168,17 @@ def event_from_transaction(cluster, market, signature, tx):
         "slot": int(tx.get("slot") or 0),
         "blockTime": tx.get("blockTime"),
         "success": meta.get("err") is None,
-        "kind": _action_kind(names),
+        "kind": kind,
         "instructions": names,
         "signers": _signers(tx),
         "collateralMint": cfg["collateralMint"],
         "collateralDecimals": decimals,
         "collateralOwnerDeltasRaw": deltas,
         "collateralGrossFlowRaw": gross_raw,
-        "collateralGrossFlow": gross_raw / float(10 ** decimals),
-        "feeEstimate": (gross_raw / float(10 ** decimals)) * SWAP_FEE_BPS / 10_000.0 if _action_kind(names) == "SWAP" else 0.0,
+        "collateralGrossFlow": exact_gross if exact_gross is not None else gross_raw / float(10 ** decimals),
+        "feeEstimate": exact_fee if exact_fee is not None else ((gross_raw / float(10 ** decimals)) * SWAP_FEE_BPS / 10_000.0 if kind == "SWAP" else 0.0),
         "feeBps": SWAP_FEE_BPS,
+        "feeAccounting": exact,
     }
 
 
@@ -199,6 +208,7 @@ def _market_record(db, cluster, market):
         "cluster": cluster,
         "events": {},
         "seenSignatures": {},
+        "marketMeta": {},
         "firstIndexedAt": int(time.time() * 1000),
         "lastIndexedAt": None,
         "ledgerHead": "0" * 128,
@@ -206,6 +216,7 @@ def _market_record(db, cluster, market):
         "historyComplete": False,
     })
     record.setdefault("seenSignatures", {})
+    record.setdefault("marketMeta", {})
     record.setdefault("historyCursor", None)
     record.setdefault("historyComplete", False)
     return record
@@ -218,6 +229,8 @@ def summarize_record(record):
     traders = sorted({s for e in swaps for s in (e.get("signers") or [])})
     volume = sum(float(e.get("collateralGrossFlow") or 0) for e in swaps)
     fees = sum(float(e.get("feeEstimate") or 0) for e in swaps)
+    exact_fees = [e for e in swaps if (e.get("feeAccounting") or {}).get("status") == "EXACT"]
+    verified_fees = [e for e in exact_fees if (e.get("feeAccounting") or {}).get("fullyReceiptVerified")]
     kinds = {}
     for event in successful:
         kind = event.get("kind") or "UNKNOWN"
@@ -233,6 +246,9 @@ def summarize_record(record):
         "uniqueSwapSignerAddresses": traders,
         "grossObservedCollateralFlow": volume,
         "estimatedSwapFees": fees,
+        "exactSwapFees": sum(float((e.get("feeAccounting") or {}).get("totalFee") or 0) for e in exact_fees),
+        "exactFeeSwaps": len(exact_fees),
+        "receiptVerifiedFeeSwaps": len(verified_fees),
         "feeBps": SWAP_FEE_BPS,
         "actions": kinds,
         "firstSlot": min(slots) if slots else None,
@@ -292,6 +308,71 @@ def _fetch_transaction(cluster, signature):
     return signature, tx
 
 
+def discover_markets(cluster):
+    cfg = _cluster(cluster)
+    rows = _rpc(cfg["cluster"], "getProgramAccounts", [
+        PROGRAM_ID,
+        {
+            "encoding":"base64",
+            "commitment":"confirmed",
+            "filters":[predict_protocol.market_memcmp_filter()],
+        },
+    ]) or []
+    discovered = []
+    for row in rows:
+        try:
+            meta = predict_protocol.parse_market_account(((row.get("account") or {}).get("data")))
+        except Exception:
+            continue
+        if meta.get("collateralMint") != cfg["collateralMint"]:
+            continue
+        discovered.append({"market":str(row.get("pubkey") or ""),"meta":meta})
+    discovered.sort(key=lambda x:int((x.get("meta") or {}).get("marketId") or 0))
+    with LOCK:
+        db = _load()
+        cluster_db = db.setdefault("clusters",{}).setdefault(cfg["cluster"],{"markets":{}})
+        registry = cluster_db.setdefault("registry",{})
+        for row in discovered:
+            market = row["market"]
+            registry[market] = {**row["meta"],"market":market,"discoveredAt":int(time.time()*1000)}
+            record = _market_record(db,cfg["cluster"],market)
+            record["marketMeta"] = dict(registry[market])
+        cluster_db["registryUpdatedAt"] = int(time.time()*1000)
+        _save(db)
+    return {
+        "cluster":cfg["cluster"],
+        "programId":PROGRAM_ID,
+        "collateralMint":cfg["collateralMint"],
+        "marketCount":len(discovered),
+        "markets":[{**row["meta"],"market":row["market"]} for row in discovered],
+        "source":"solana-getProgramAccounts-anchor-discriminator",
+    }
+
+
+def registry(cluster):
+    cfg=_cluster(cluster)
+    db=_load()
+    cluster_db=(db.get("clusters") or {}).get(cfg["cluster"]) or {}
+    rows=list((cluster_db.get("registry") or {}).values())
+    rows.sort(key=lambda x:int(x.get("marketId") or 0))
+    return {
+        "cluster":cfg["cluster"],
+        "updatedAt":cluster_db.get("registryUpdatedAt"),
+        "marketCount":len(rows),
+        "markets":rows,
+    }
+
+
+def sync_discovered(cluster, full_history=False, page_size=250, max_pages=20, refresh=True):
+    reg=discover_markets(cluster) if refresh else registry(cluster)
+    markets=[row.get("market") for row in reg.get("markets") or [] if row.get("market")]
+    if not markets:
+        return {"cluster":_cluster(cluster)["cluster"],"requestedMarkets":0,"succeeded":0,"failed":0,"results":[],"aggregate":aggregate(cluster),"registry":reg}
+    out=sync_markets(cluster,markets,full_history,page_size,max_pages)
+    out["registry"]=reg
+    return out
+
+
 def sync_market(cluster, market, max_signatures=250, before=None):
     cfg = _cluster(cluster)
     market = str(market or "").strip()
@@ -334,7 +415,7 @@ def sync_market(cluster, market, max_signatures=250, before=None):
             if not tx:
                 continue
             seen[signature] = {"at": int(time.time() * 1000)}
-            event = event_from_transaction(cfg["cluster"], market, signature, tx)
+            event = event_from_transaction(cfg["cluster"], market, signature, tx, record.get("marketMeta") or {})
             if not event:
                 ignored += 1
                 continue
@@ -486,5 +567,9 @@ def capabilities():
         "fullHistoryPagination": True,
         "multiMarketFanout": True,
         "aggregateMetrics": True,
+        "automaticMarketDiscovery": True,
+        "exactSwapInstructionDecoding": True,
+        "exactFeeSplitSemantics": "2pct USDC leg; 50/50 DAO/creator; creator-swapper retains creator half",
+        "protocolSourceCommit": predict_protocol.SOURCE_COMMIT,
         "database": str(DB.relative_to(ROOT)),
     }
