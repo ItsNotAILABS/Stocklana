@@ -15,13 +15,17 @@ def run_once(args):
         args.max_pages,
         True,
     )
-    return {
+    body = {
         'ok':True,
         'at':int(time.time()),
         'durationMs':int((time.time()-started)*1000),
+        'cluster':args.cluster,
+        'fullHistory':bool(args.full_history),
         'aggregate':out.get('aggregate'),
         'registry':out.get('registry'),
     }
+    predict_indexer.write_worker_heartbeat(body)
+    return body
 
 def main():
     p=argparse.ArgumentParser(description='Automatic PREDICT market discovery + durable indexing worker.')
@@ -37,7 +41,9 @@ def main():
         try:
             print(json.dumps(run_once(args),separators=(',',':')),flush=True)
         except Exception as exc:
-            print(json.dumps({'ok':False,'at':int(time.time()),'error':str(exc)},separators=(',',':')),flush=True)
+            failure={'ok':False,'at':int(time.time()),'cluster':args.cluster,'error':str(exc)}
+            predict_indexer.write_worker_heartbeat(failure)
+            print(json.dumps(failure,separators=(',',':')),flush=True)
             if not args.watch:
                 raise
         if not args.watch:
