@@ -135,3 +135,14 @@ Recommended production environment:
 - dedicated RPC endpoint through `STOCKLANA_PREDICT_MAINNET_RPC_URL`
 
 The worker still requires persistent storage for `data/predict-index.json`; ephemeral container storage must not be called durable production history.
+
+
+## Railway worker deployment
+
+The indexer state path is configurable through `STOCKLANA_DATA_DIR`. Production should mount persistent storage and point `STOCKLANA_DATA_DIR` at the mounted path. Without this variable, the worker runs against container-local state and must not be called durable production history.
+
+The worker writes `predict-indexer-heartbeat.json` after every cycle, including failures. The API exposes:
+
+`GET /api/predict/indexer/worker-status?maxAge=180`
+
+Use `railway-worker.json` for a separate worker service. Configure a persistent volume and the environment in `deploy/predict-indexer.env.example`. The API and worker must share the same durable state if the API is expected to read the worker's local JSON ledger; otherwise move the index to a shared durable datastore before claiming cross-service durability.
