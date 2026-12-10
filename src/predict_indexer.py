@@ -232,6 +232,20 @@ def summarize_record(record):
     fees = sum(float(e.get("feeEstimate") or 0) for e in swaps)
     exact_fees = [e for e in swaps if (e.get("feeAccounting") or {}).get("status") == "EXACT"]
     verified_fees = [e for e in exact_fees if (e.get("feeAccounting") or {}).get("fullyReceiptVerified")]
+    exact_total = sum(float((e.get("feeAccounting") or {}).get("totalFee") or 0) for e in exact_fees)
+    dao_total = sum(float((e.get("feeAccounting") or {}).get("daoFee") or 0) for e in exact_fees)
+    creator_total = sum(float((e.get("feeAccounting") or {}).get("creatorFee") or 0) for e in exact_fees)
+    latest_receipts = [
+        {
+            "signature": e.get("signature"),
+            "slot": e.get("slot"),
+            "blockTime": e.get("blockTime"),
+            "kind": e.get("kind"),
+            "feeStatus": (e.get("feeAccounting") or {}).get("status"),
+            "feeReceiptVerified": bool((e.get("feeAccounting") or {}).get("fullyReceiptVerified")),
+        }
+        for e in sorted(successful, key=lambda row:(int(row.get("slot") or 0),str(row.get("signature") or "")), reverse=True)[:5]
+    ]
     kinds = {}
     for event in successful:
         kind = event.get("kind") or "UNKNOWN"
@@ -247,9 +261,12 @@ def summarize_record(record):
         "uniqueSwapSignerAddresses": traders,
         "grossObservedCollateralFlow": volume,
         "estimatedSwapFees": fees,
-        "exactSwapFees": sum(float((e.get("feeAccounting") or {}).get("totalFee") or 0) for e in exact_fees),
+        "exactSwapFees": exact_total,
+        "exactDaoFees": dao_total,
+        "exactCreatorFees": creator_total,
         "exactFeeSwaps": len(exact_fees),
         "receiptVerifiedFeeSwaps": len(verified_fees),
+        "latestReceipts": latest_receipts,
         "feeBps": SWAP_FEE_BPS,
         "actions": kinds,
         "firstSlot": min(slots) if slots else None,
@@ -492,10 +509,14 @@ def aggregate(cluster=None):
     rows = list_markets(cluster)
     traders = set()
     actions = {}
+    receipts = []
     for row in rows:
         traders.update(row.get("uniqueSwapSignerAddresses") or [])
         for kind, count in (row.get("actions") or {}).items():
             actions[kind] = actions.get(kind, 0) + int(count or 0)
+        for receipt in row.get("latestReceipts") or []:
+            receipts.append({**receipt, "market": row.get("market")})
+    receipts.sort(key=lambda row:(int(row.get("slot") or 0),str(row.get("signature") or "")), reverse=True)
     return {
         "cluster": _cluster(cluster)["cluster"] if cluster else "all",
         "marketCount": len(rows),
@@ -506,6 +527,13 @@ def aggregate(cluster=None):
         "uniqueSwapSigners": len(traders),
         "grossObservedCollateralFlow": sum(float(row.get("grossObservedCollateralFlow") or 0) for row in rows),
         "estimatedSwapFees": sum(float(row.get("estimatedSwapFees") or 0) for row in rows),
+        "exactSwapFees": sum(float(row.get("exactSwapFees") or 0) for row in rows),
+        "exactDaoFees": sum(float(row.get("exactDaoFees") or 0) for row in rows),
+        "exactCreatorFees": sum(float(row.get("exactCreatorFees") or 0) for row in rows),
+        "exactFeeSwaps": sum(int(row.get("exactFeeSwaps") or 0) for row in rows),
+        "receiptVerifiedFeeSwaps": sum(int(row.get("receiptVerifiedFeeSwaps") or 0) for row in rows),
+        "latestReceipts": receipts[:12],
+        "worker": worker_status(),
         "feeBps": SWAP_FEE_BPS,
         "actions": actions,
         "metricStatus": "RECEIPT_DERIVED",
