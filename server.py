@@ -177,6 +177,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path=='/api/predict/indexer/markets': return self.send_json({'markets':predict_indexer.list_markets((qs.get('cluster') or [None])[0])})
         if path=='/api/predict/indexer/aggregate': return self.send_json(predict_indexer.aggregate((qs.get('cluster') or [None])[0]))
         if path=='/api/predict/indexer/registry': return self.send_json(predict_indexer.registry((qs.get('cluster') or ['mainnet-beta'])[0]))
+        if path=='/api/predict/indexer/worker-status': return self.send_json(predict_indexer.worker_status((qs.get('maxAge') or ['180'])[0]))
         if path.startswith('/api/predict/indexer/market/'):
             market=urllib.parse.unquote(path.rsplit('/',1)[-1]); cluster=(qs.get('cluster') or ['mainnet-beta'])[0]; limit=(qs.get('limit') or ['50'])[0]
             return self.send_json(predict_indexer.evidence(cluster,market,limit))
