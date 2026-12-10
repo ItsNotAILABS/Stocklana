@@ -10,9 +10,10 @@ from pathlib import Path
 import predict_protocol
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "data"
-DATA.mkdir(exist_ok=True)
+DATA = Path(os.getenv("STOCKLANA_DATA_DIR", str(ROOT / "data"))).expanduser().resolve()
+DATA.mkdir(parents=True, exist_ok=True)
 DB = DATA / "predict-index.json"
+HEARTBEAT = DATA / "predict-indexer-heartbeat.json"
 LOCK = threading.RLock()
 
 PROGRAM_ID = os.getenv("STOCKLANA_PREDICT_PROGRAM_ID", "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y")
@@ -571,5 +572,54 @@ def capabilities():
         "exactSwapInstructionDecoding": True,
         "exactFeeSplitSemantics": "2pct USDC leg; 50/50 DAO/creator; creator-swapper retains creator half",
         "protocolSourceCommit": predict_protocol.SOURCE_COMMIT,
-        "database": str(DB.relative_to(ROOT)),
+        "dataDir": str(DATA),
+        "database": str(DB),
+        "heartbeat": str(HEARTBEAT),
+        "persistentStorageConfigured": bool(os.getenv("STOCKLANA_DATA_DIR")),
+    }
+
+
+def write_worker_heartbeat(payload):
+    body = {
+        "service": "stocklana-predict-indexer",
+        "at": int(time.time()),
+        "dataDir": str(DATA),
+        "database": str(DB),
+        **(payload or {}),
+    }
+    tmp = HEARTBEAT.with_suffix(".tmp")
+    tmp.write_text(json.dumps(body, indent=2, sort_keys=True), encoding="utf-8")
+    tmp.replace(HEARTBEAT)
+    return body
+
+
+def worker_status(max_age=180):
+    if not HEARTBEAT.exists():
+        return {
+            "service":"stocklana-predict-indexer",
+            "status":"MISSING",
+            "healthy":False,
+            "dataDir":str(DATA),
+            "database":str(DB),
+            "heartbeat":str(HEARTBEAT),
+        }
+    try:
+        body=json.loads(HEARTBEAT.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {
+            "service":"stocklana-predict-indexer",
+            "status":"CORRUPT",
+            "healthy":False,
+            "error":str(exc),
+            "dataDir":str(DATA),
+            "database":str(DB),
+            "heartbeat":str(HEARTBEAT),
+        }
+    age=max(0,int(time.time())-int(body.get("at") or 0))
+    return {
+        **body,
+        "ageSeconds":age,
+        "healthy":age<=int(max_age),
+        "status":"HEALTHY" if age<=int(max_age) else "STALE",
+        "heartbeat":str(HEARTBEAT),
     }
