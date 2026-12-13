@@ -236,6 +236,32 @@
             <p id="predictMetricNote">Select a market and scan. Metrics are reconstructed from successful Solana transactions touching that market; they are evidence, not seeded analytics.</p>
           </div>
 
+          <section class="predict-judge-proof" id="predictJudgeProof">
+            <div class="predict-judge-proof-head">
+              <div>
+                <small>COMPETITION EVIDENCE · SERVER-PERSISTED</small>
+                <b>Judge proof room</b>
+                <p>Durable indexer metrics reconstructed from Solana receipts. Exact fee rows are decoded from PREDICT instructions and verified against token-balance deltas when possible.</p>
+              </div>
+              <div class="predict-proof-health">
+                <span class="status neutral" id="predictProofWorker">WORKER UNKNOWN</span>
+                <button class="ghost" id="predictProofRefreshBtn">Refresh proof</button>
+              </div>
+            </div>
+            <div class="predict-judge-grid">
+              <div><small>DISCOVERED MARKETS</small><b id="predictProofMarkets">—</b><span id="predictProofHistory">— complete</span></div>
+              <div><small>UNIQUE TRADERS</small><b id="predictProofUsers">—</b><span>union across indexed markets</span></div>
+              <div><small>CONFIRMED SWAPS</small><b id="predictProofSwaps">—</b><span id="predictProofExact">— exact fee rows</span></div>
+              <div><small>GROSS USDC FLOW</small><b id="predictProofVolume">—</b><span>receipt-derived</span></div>
+              <div><small>EXACT SWAP FEES</small><b id="predictProofFees">—</b><span id="predictProofFeeSplit">DAO — · creator —</span></div>
+              <div><small>RECEIPT-VERIFIED FEES</small><b id="predictProofVerified">—</b><span>DAO + creator deltas matched</span></div>
+            </div>
+            <div class="predict-proof-receipts">
+              <div class="predict-proof-receipts-head"><small>LATEST INDEXED RECEIPTS</small><span id="predictProofStatus">Waiting for indexer data.</span></div>
+              <div id="predictProofReceipts" class="predict-proof-receipt-list"><span class="empty">No persisted receipts indexed yet.</span></div>
+            </div>
+          </section>
+
           <div class="predict-proof-grid">
             <div><small>PROGRAM</small><b id="predictProgramId">Loading...</b></div>
             <div><small>COLLATERAL</small><b id="predictCollateralMint">Loading...</b></div>

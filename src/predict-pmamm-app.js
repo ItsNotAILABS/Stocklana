@@ -609,6 +609,70 @@ async function scanMarketTraction() {
   }
 }
 
+
+const apiOrigin = String(runtime.apiOrigin || "").replace(/\/$/, "");
+const apiUrl = (path) => apiOrigin ? apiOrigin + path : path;
+
+function money(value, digits = 2) {
+  const n = Number(value || 0);
+  return "$" + n.toLocaleString(undefined, { maximumFractionDigits: digits });
+}
+
+function proofReceiptUrl(signature, cluster) {
+  if (!signature) return "#";
+  return "https://solscan.io/tx/" + encodeURIComponent(signature) + (cluster === "devnet" ? "?cluster=devnet" : "");
+}
+
+function renderJudgeProof(payload) {
+  const worker = payload?.worker || {};
+  text("predictProofMarkets", payload?.marketCount ?? "—");
+  text("predictProofHistory", (payload?.historyCompleteMarkets ?? "—") + " complete");
+  text("predictProofUsers", payload?.uniqueSwapSigners ?? "—");
+  text("predictProofSwaps", payload?.successfulSwaps ?? "—");
+  text("predictProofExact", (payload?.exactFeeSwaps ?? "—") + " exact fee rows");
+  text("predictProofVolume", payload ? money(payload.grossObservedCollateralFlow, 2) : "—");
+  text("predictProofFees", payload ? money(payload.exactSwapFees, 6) : "—");
+  text("predictProofFeeSplit", payload ? "DAO " + money(payload.exactDaoFees, 6) + " · creator " + money(payload.exactCreatorFees, 6) : "DAO — · creator —");
+  text("predictProofVerified", payload?.receiptVerifiedFeeSwaps ?? "—");
+
+  const workerBadge = el("predictProofWorker");
+  if (workerBadge) {
+    const status = String(worker.status || "UNKNOWN");
+    workerBadge.textContent = "WORKER " + status;
+    workerBadge.className = "status " + (worker.healthy ? "live" : "neutral");
+  }
+
+  const receipts = el("predictProofReceipts");
+  if (receipts) {
+    const rows = Array.isArray(payload?.latestReceipts) ? payload.latestReceipts : [];
+    receipts.innerHTML = rows.length ? rows.map((row) => {
+      const sig = String(row.signature || "");
+      const verified = row.feeReceiptVerified ? "verified" : (row.feeStatus || "receipt");
+      return '<a class="predict-proof-receipt" target="_blank" rel="noopener" href="' + proofReceiptUrl(sig, payload.cluster) + '">' +
+        '<span><b>' + short(sig) + '</b><small>' + String(row.kind || "TX") + ' · slot ' + String(row.slot || "—") + '</small></span>' +
+        '<i class="' + (row.feeReceiptVerified ? "ok" : "") + '">' + verified + ' ↗</i></a>';
+    }).join("") : '<span class="empty">No persisted receipts indexed yet.</span>';
+  }
+
+  const complete = Number(payload?.marketCount || 0) > 0 &&
+    Number(payload?.marketCount || 0) === Number(payload?.historyCompleteMarkets || -1);
+  text("predictProofStatus", payload
+    ? (complete ? "All indexed market histories complete." : "Receipt-derived evidence · history still indexing.")
+    : "Indexer API unavailable.");
+}
+
+async function refreshJudgeProof() {
+  try {
+    text("predictProofStatus", "Loading durable Solana evidence...");
+    const response = await fetch(apiUrl("/api/predict/indexer/aggregate?cluster=" + encodeURIComponent(cfg().cluster)), { cache: "no-store" });
+    if (!response.ok) throw new Error("proof_api_http_" + response.status);
+    renderJudgeProof(await response.json());
+  } catch (error) {
+    renderJudgeProof(null);
+    text("predictProofStatus", "Proof API unavailable: " + String(error?.message || error));
+  }
+}
+
 function render() {
   if (!el("predictPmAmmRail")) return;
   const network = cfg();
@@ -686,6 +750,7 @@ el("predictResolveNoBtn")?.addEventListener("click", () => resolve("no"));
 el("predictClaimBtn")?.addEventListener("click", claimWinnings);
 el("predictRefreshBtn")?.addEventListener("click", refreshMarket);
 el("predictAnalyticsBtn")?.addEventListener("click", scanMarketTraction);
+el("predictProofRefreshBtn")?.addEventListener("click", refreshJudgeProof);
 el("predictTradeAmount")?.addEventListener("change", () => { text("predictQuote", "Quote refreshes when you trade."); });
 el("predictSellAmount")?.addEventListener("change", () => { text("predictQuote", "Quote refreshes when you sell."); });
 
@@ -704,3 +769,6 @@ setInterval(() => {
 }, 15000);
 
 render();
+
+refreshJudgeProof();
+setInterval(() => { if (!document.hidden) refreshJudgeProof(); }, 30000);
