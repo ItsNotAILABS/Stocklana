@@ -623,8 +623,19 @@ function proofReceiptUrl(signature, cluster) {
   return "https://solscan.io/tx/" + encodeURIComponent(signature) + (cluster === "devnet" ? "?cluster=devnet" : "");
 }
 
+function readinessLabel(state) {
+  return {
+    NO_DATA: "NO DATA",
+    WORKER_STALE: "WORKER STALE",
+    INDEXING: "INDEXING",
+    RECEIPT_DERIVED: "RECEIPT-DERIVED",
+    FULLY_VERIFIED: "FULLY VERIFIED",
+  }[state] || "UNKNOWN";
+}
+
 function renderJudgeProof(payload) {
   const worker = payload?.worker || {};
+  const readiness = payload?.readiness || {};
   text("predictProofMarkets", payload?.marketCount ?? "—");
   text("predictProofHistory", (payload?.historyCompleteMarkets ?? "—") + " complete");
   text("predictProofUsers", payload?.uniqueSwapSigners ?? "—");
@@ -636,6 +647,10 @@ function renderJudgeProof(payload) {
   text("predictProofVerified", payload?.receiptVerifiedFeeSwaps ?? "—");
 
   const workerBadge = el("predictProofWorker");
+  const readinessState = String(readiness.state || "NO_DATA");
+  text("predictProofStatus", payload
+    ? readinessLabel(readinessState) + " · " + String(readiness.reason || "evidence state unavailable")
+    : "Indexer API unavailable.");
   if (workerBadge) {
     const status = String(worker.status || "UNKNOWN");
     workerBadge.textContent = "WORKER " + status;
@@ -654,11 +669,8 @@ function renderJudgeProof(payload) {
     }).join("") : '<span class="empty">No persisted receipts indexed yet.</span>';
   }
 
-  const complete = Number(payload?.marketCount || 0) > 0 &&
-    Number(payload?.marketCount || 0) === Number(payload?.historyCompleteMarkets || -1);
-  text("predictProofStatus", payload
-    ? (complete ? "All indexed market histories complete." : "Receipt-derived evidence · history still indexing.")
-    : "Indexer API unavailable.");
+  const proof = el("predictJudgeProof");
+  if (proof) proof.dataset.readiness = readinessState;
 }
 
 async function refreshJudgeProof() {
