@@ -505,6 +505,26 @@ def sync_market_history(cluster, market, page_size=250, max_pages=20, reset=Fals
     return out
 
 
+def proof_readiness(payload):
+    market_count = int((payload or {}).get("marketCount") or 0)
+    complete = int((payload or {}).get("historyCompleteMarkets") or 0)
+    swaps = int((payload or {}).get("successfulSwaps") or 0)
+    exact = int((payload or {}).get("exactFeeSwaps") or 0)
+    verified = int((payload or {}).get("receiptVerifiedFeeSwaps") or 0)
+    worker = (payload or {}).get("worker") or {}
+    if market_count == 0:
+        return {"state":"NO_DATA","rank":0,"reason":"no_indexed_markets"}
+    if not worker.get("healthy"):
+        return {"state":"WORKER_STALE","rank":1,"reason":"worker_not_healthy"}
+    if complete < market_count:
+        return {"state":"INDEXING","rank":2,"reason":"market_history_incomplete"}
+    if swaps == 0:
+        return {"state":"RECEIPT_DERIVED","rank":3,"reason":"history_complete_no_swaps"}
+    if exact < swaps or verified < exact:
+        return {"state":"RECEIPT_DERIVED","rank":3,"reason":"some_swap_fees_not_fully_verified"}
+    return {"state":"FULLY_VERIFIED","rank":4,"reason":"all_indexed_swap_fees_receipt_verified"}
+
+
 def aggregate(cluster=None):
     rows = list_markets(cluster)
     traders = set()
@@ -517,7 +537,7 @@ def aggregate(cluster=None):
         for receipt in row.get("latestReceipts") or []:
             receipts.append({**receipt, "market": row.get("market")})
     receipts.sort(key=lambda row:(int(row.get("slot") or 0),str(row.get("signature") or "")), reverse=True)
-    return {
+    result = {
         "cluster": _cluster(cluster)["cluster"] if cluster else "all",
         "marketCount": len(rows),
         "historyCompleteMarkets": sum(1 for row in rows if row.get("historyComplete")),
@@ -539,6 +559,8 @@ def aggregate(cluster=None):
         "metricStatus": "RECEIPT_DERIVED",
         "markets": rows,
     }
+    result["readiness"] = proof_readiness(result)
+    return result
 
 
 def sync_markets(cluster, markets, full_history=False, page_size=250, max_pages=20):
