@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, importlib.util, json, os, pathlib, sys, time, urllib.parse, urllib.request, secrets
+import argparse, importlib.util, json, os, pathlib, sys, time, urllib.parse, urllib.request, secrets, threading
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 ROOT=pathlib.Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'src'))
@@ -60,6 +60,67 @@ def normalized_live_assets():
     except Exception:
         pass
     _ASSET_CACHE.update({'at':now,'data':SNAPSHOT}); return SNAPSHOT
+
+_PREDICT_INDEXER_THREAD=None
+_PREDICT_INDEXER_STOP=threading.Event()
+
+def _embedded_predict_indexer_loop():
+    cluster=os.getenv('STOCKLANA_PREDICT_INDEXER_CLUSTER','mainnet-beta').strip().lower()
+    interval=max(15,int(os.getenv('STOCKLANA_PREDICT_INDEX_INTERVAL','60')))
+    page_size=max(25,min(500,int(os.getenv('STOCKLANA_PREDICT_PAGE_SIZE','250'))))
+    steady_pages=max(1,min(100,int(os.getenv('STOCKLANA_PREDICT_MAX_PAGES','4'))))
+    bootstrap_pages=max(steady_pages,min(100,int(os.getenv('STOCKLANA_PREDICT_BOOTSTRAP_MAX_PAGES','20'))))
+    full_history=os.getenv('STOCKLANA_PREDICT_FULL_HISTORY','1')!='0'
+    cycle=0
+    while not _PREDICT_INDEXER_STOP.is_set():
+        cycle+=1
+        started=time.time()
+        try:
+            pages=bootstrap_pages if cycle==1 else steady_pages
+            out=predict_indexer.sync_discovered(
+                cluster,
+                full_history,
+                page_size,
+                pages,
+                True,
+            )
+            predict_indexer.write_worker_heartbeat({
+                'service':'stocklana-api',
+                'mode':'embedded-indexer',
+                'ok':True,
+                'cluster':cluster,
+                'cycle':cycle,
+                'durationMs':int((time.time()-started)*1000),
+                'fullHistory':bool(full_history),
+                'aggregate':out.get('aggregate'),
+                'registry':out.get('registry'),
+            })
+        except Exception as exc:
+            predict_indexer.write_worker_heartbeat({
+                'service':'stocklana-api',
+                'mode':'embedded-indexer',
+                'ok':False,
+                'cluster':cluster,
+                'cycle':cycle,
+                'durationMs':int((time.time()-started)*1000),
+                'error':str(exc),
+            })
+        _PREDICT_INDEXER_STOP.wait(interval)
+
+def start_embedded_predict_indexer():
+    global _PREDICT_INDEXER_THREAD
+    if os.getenv('STOCKLANA_PREDICT_EMBEDDED_INDEXER','1')=='0':
+        return False
+    if _PREDICT_INDEXER_THREAD and _PREDICT_INDEXER_THREAD.is_alive():
+        return True
+    _PREDICT_INDEXER_STOP.clear()
+    _PREDICT_INDEXER_THREAD=threading.Thread(
+        target=_embedded_predict_indexer_loop,
+        name='stocklana-predict-indexer',
+        daemon=True,
+    )
+    _PREDICT_INDEXER_THREAD.start()
+    return True
 
 def ensure_seed_markets():
     existing={m['id'] for m in market_store.list_markets()}
@@ -573,4 +634,5 @@ class Handler(SimpleHTTPRequestHandler):
 
 if __name__=='__main__':
     ensure_seed_markets()
+    start_embedded_predict_indexer()
     p=argparse.ArgumentParser(); p.add_argument('--host',default='127.0.0.1'); p.add_argument('--port',type=int,default=5173); a=p.parse_args(); os.chdir(ROOT); print(f'Stocklana http://{a.host}:{a.port}'); ThreadingHTTPServer((a.host,a.port),Handler).serve_forever()
