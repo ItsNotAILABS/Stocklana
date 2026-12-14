@@ -634,6 +634,83 @@ def list_markets(cluster=None):
     return sorted(rows, key=lambda row: int(row.get("lastIndexedAt") or 0), reverse=True)
 
 
+def evidence_bundle(cluster="mainnet-beta"):
+    cfg=_cluster(cluster)
+    agg=aggregate(cfg["cluster"])
+    reg=registry(cfg["cluster"])
+    market_heads=sorted([
+        {
+            "market":row.get("market"),
+            "ledgerHead":row.get("ledgerHead"),
+            "lastSlot":row.get("lastSlot"),
+            "historyComplete":bool(row.get("historyComplete")),
+        }
+        for row in agg.get("markets") or []
+    ], key=lambda row:str(row.get("market") or ""))
+    core={
+        "version":1,
+        "cluster":cfg["cluster"],
+        "programId":PROGRAM_ID,
+        "generatedAt":int(time.time()),
+        "readiness":agg.get("readiness"),
+        "aggregate":{
+            "marketCount":agg.get("marketCount",0),
+            "historyCompleteMarkets":agg.get("historyCompleteMarkets",0),
+            "successfulSwaps":agg.get("successfulSwaps",0),
+            "uniqueSwapSigners":agg.get("uniqueSwapSigners",0),
+            "grossObservedCollateralFlow":agg.get("grossObservedCollateralFlow",0),
+            "exactSwapFees":agg.get("exactSwapFees",0),
+            "exactDaoFees":agg.get("exactDaoFees",0),
+            "exactCreatorFees":agg.get("exactCreatorFees",0),
+            "receiptVerifiedFeeSwaps":agg.get("receiptVerifiedFeeSwaps",0),
+        },
+        "registry":{
+            "marketCount":reg.get("marketCount",0),
+            "updatedAt":reg.get("updatedAt"),
+        },
+        "marketLedgerHeads":market_heads,
+        "latestReceipts":agg.get("latestReceipts") or [],
+        "worker":agg.get("worker") or {},
+        "protocolSourceCommit":predict_protocol.SOURCE_COMMIT,
+    }
+    core["evidenceCommitment"]=hashlib.blake2b(_canonical(core),digest_size=64).hexdigest()
+    return core
+
+
+def rehydrate_from_chain(cluster="mainnet-beta", page_size=250, max_pages=20):
+    cfg=_cluster(cluster)
+    if not SYNC_LOCK.acquire(blocking=False):
+        return {"cluster":cfg["cluster"],"ok":False,"reason":"sync_already_running"}
+    try:
+        reg=discover_markets(cfg["cluster"])
+        markets=[row.get("market") for row in reg.get("markets") or [] if row.get("market")]
+        with LOCK:
+            db=_load()
+            for market in markets:
+                record=_market_record(db,cfg["cluster"],market)
+                record["historyCursor"]=None
+                record["historyComplete"]=False
+            _save(db)
+        results=[]
+        for market in markets:
+            try:
+                results.append({"market":market,"ok":True,"result":sync_market_history(cfg["cluster"],market,page_size,max_pages,False)})
+            except Exception as exc:
+                results.append({"market":market,"ok":False,"error":str(exc)})
+        bundle=evidence_bundle(cfg["cluster"])
+        return {
+            "cluster":cfg["cluster"],
+            "ok":all(row.get("ok") for row in results),
+            "markets":len(markets),
+            "succeeded":sum(1 for row in results if row.get("ok")),
+            "failed":sum(1 for row in results if not row.get("ok")),
+            "results":results,
+            "evidence":bundle,
+        }
+    finally:
+        SYNC_LOCK.release()
+
+
 def capabilities():
     return {
         "version": 1,
