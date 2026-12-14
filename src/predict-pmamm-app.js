@@ -673,12 +673,28 @@ function renderJudgeProof(payload) {
   if (proof) proof.dataset.readiness = readinessState;
 }
 
+async function refreshEvidenceBundle() {
+  try {
+    const cluster = cfg().cluster;
+    const url = apiUrl("/api/predict/indexer/evidence?cluster=" + encodeURIComponent(cluster));
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error("evidence_http_" + response.status);
+    const bundle = await response.json();
+    text("predictEvidenceCommitment", short(bundle.evidenceCommitment || "missing"));
+    const link = el("predictEvidenceExport");
+    if (link) link.href = url;
+  } catch (error) {
+    text("predictEvidenceCommitment", "Unavailable");
+  }
+}
+
 async function refreshJudgeProof() {
   try {
     text("predictProofStatus", "Loading durable Solana evidence...");
     const response = await fetch(apiUrl("/api/predict/indexer/aggregate?cluster=" + encodeURIComponent(cfg().cluster)), { cache: "no-store" });
     if (!response.ok) throw new Error("proof_api_http_" + response.status);
     renderJudgeProof(await response.json());
+    await refreshEvidenceBundle();
   } catch (error) {
     renderJudgeProof(null);
     text("predictProofStatus", "Proof API unavailable: " + String(error?.message || error));
