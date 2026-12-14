@@ -172,3 +172,20 @@ Configuration:
 - `STOCKLANA_PREDICT_FULL_HISTORY=1`
 
 Solana is the durable source of truth; the local JSON index is a rebuildable materialized evidence cache. A mounted volume improves restart speed but is no longer a correctness dependency.
+
+
+## Self-repair and evidence export
+
+The embedded API can rebuild its materialized index directly from Solana without a filesystem restore.
+
+Read-only evidence export:
+
+`GET /api/predict/indexer/evidence?cluster=mainnet-beta`
+
+The response contains aggregate competition metrics, readiness, latest receipts, every market ledger head, the pinned PREDICT source commit and a BLAKE2b-512 `evidenceCommitment` over the exported bundle.
+
+Operator repair:
+
+`POST /api/predict/indexer/rehydrate`
+
+This endpoint is protected by `X-Stocklana-Indexer` / `STOCKLANA_INDEXER_TOKEN`. It rediscovers PREDICT markets, resets only historical cursors/completion markers, preserves already-indexed receipt events, and replays chain history through the normal idempotent transaction-signature path.
