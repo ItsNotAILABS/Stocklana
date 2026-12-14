@@ -238,7 +238,25 @@ class Handler(SimpleHTTPRequestHandler):
         if path=='/api/config': return self.send_json({'network':f'solana-{SOLANA_NETWORK}','cluster':SOLANA_NETWORK,'walletCluster':SOLANA_NETWORK,'programCluster':PROGRAM_CLUSTER,'vaultAddress':VAULT_ADDRESS or None,'usdcMint':USDC_MINT,'programId':PROGRAM_ID or None,'programDeployed':bool(PROGRAM_ID),'rpcConfigured':bool(SOLANA_RPC),'rpcUrl':SOLANA_RPC,'programRpcUrl':PROGRAM_RPC,'programUsdcMint':PROGRAM_USDC_MINT,'architecture':'hybrid-solana-coordination'})
         if path=='/api/cmesh/config':
             return self.send_json({'name':'CipherMesh','symbol':'CMESH','role':'Stocklana platform token','isPreStock':False,'chain':'Robinhood Chain','chainId':CMESH_CHAIN_ID,'origin':'Pons','tokenAddress':CMESH_ADDRESS or None,'factory':CMESH_PONS_FACTORY,'explorer':'https://robinhoodchain.blockscout.com'})
-        if path=='/api/health': return self.send_json({'ok':True,'service':'stocklana','mode':'market-clearing-vault','marketLifecycle':['create','quote','trade','transfer-position','resolve','redeem'],'finance':['vault','internal-transfer','receipts','onramp-routing'],'crypto':pq_crypto.public_metadata()})
+        if path=='/api/health':
+            predict_status=predict_indexer.worker_status()
+            predict_aggregate=predict_indexer.aggregate(os.getenv('STOCKLANA_PREDICT_INDEXER_CLUSTER','mainnet-beta'))
+            return self.send_json({
+                'ok':True,
+                'service':'stocklana',
+                'mode':'market-clearing-vault',
+                'marketLifecycle':['create','quote','trade','transfer-position','resolve','redeem'],
+                'finance':['vault','internal-transfer','receipts','onramp-routing'],
+                'crypto':pq_crypto.public_metadata(),
+                'predict':{
+                    'embedded':bool(_PREDICT_INDEXER_THREAD and _PREDICT_INDEXER_THREAD.is_alive()),
+                    'worker':predict_status,
+                    'readiness':predict_aggregate.get('readiness'),
+                    'marketCount':predict_aggregate.get('marketCount',0),
+                    'successfulSwaps':predict_aggregate.get('successfulSwaps',0),
+                    'receiptVerifiedFeeSwaps':predict_aggregate.get('receiptVerifiedFeeSwaps',0),
+                }
+            })
         if path=='/api/predict/indexer': return self.send_json(predict_indexer.capabilities())
         if path=='/api/predict/indexer/markets': return self.send_json({'markets':predict_indexer.list_markets((qs.get('cluster') or [None])[0])})
         if path=='/api/predict/indexer/aggregate': return self.send_json(predict_indexer.aggregate((qs.get('cluster') or [None])[0]))
