@@ -248,3 +248,27 @@ assert status['healthy'] is False
 idx.HEARTBEAT=orig_hb
 tmp3.cleanup()
 print(json.dumps({'heartbeatRecovery':'PASS'},indent=2))
+
+
+# Evidence bundle is deterministic over current materialized state and carries a commitment.
+tmp4=tempfile.TemporaryDirectory()
+orig_db=idx.DB
+orig_hb=idx.HEARTBEAT
+idx.DB=pathlib.Path(tmp4.name)/'predict-index.json'
+idx.HEARTBEAT=pathlib.Path(tmp4.name)/'hb.json'
+db=idx._default()
+rec=idx._market_record(db,'mainnet-beta',MARKET)
+rec['events']={'exact1':et}
+rec['historyComplete']=True
+rec['ledgerHead']=idx._rebuild_commitments(rec['events'])
+idx._save(db)
+idx.write_worker_heartbeat({'ok':True,'service':'stocklana-api'})
+bundle=idx.evidence_bundle('mainnet-beta')
+assert bundle['aggregate']['marketCount']==1
+assert bundle['aggregate']['successfulSwaps']==1
+assert len(bundle['evidenceCommitment'])==128
+assert bundle['marketLedgerHeads'][0]['ledgerHead']==rec['ledgerHead']
+idx.DB=orig_db
+idx.HEARTBEAT=orig_hb
+tmp4.cleanup()
+print(json.dumps({'evidenceBundle':'PASS','commitment':bundle['evidenceCommitment']},indent=2))
