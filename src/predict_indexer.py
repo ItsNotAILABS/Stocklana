@@ -659,13 +659,26 @@ def capabilities():
 
 
 def write_worker_heartbeat(payload):
+    now = int(time.time())
+    previous = {}
+    if HEARTBEAT.exists():
+        try:
+            previous = json.loads(HEARTBEAT.read_text(encoding="utf-8"))
+        except Exception:
+            previous = {}
     body = {
-        "service": "stocklana-predict-indexer",
-        "at": int(time.time()),
+        "service": previous.get("service") or "stocklana-predict-indexer",
+        "at": now,
         "dataDir": str(DATA),
         "database": str(DB),
         **(payload or {}),
     }
+    if body.get("ok"):
+        body["lastSuccessAt"] = now
+        body["failureStreak"] = 0
+    else:
+        body["lastSuccessAt"] = previous.get("lastSuccessAt")
+        body["failureStreak"] = int((payload or {}).get("failureStreak") or previous.get("failureStreak") or 0)
     tmp = HEARTBEAT.with_suffix(".tmp")
     tmp.write_text(json.dumps(body, indent=2, sort_keys=True), encoding="utf-8")
     tmp.replace(HEARTBEAT)
@@ -694,11 +707,17 @@ def worker_status(max_age=180):
             "database":str(DB),
             "heartbeat":str(HEARTBEAT),
         }
-    age=max(0,int(time.time())-int(body.get("at") or 0))
+    now=int(time.time())
+    age=max(0,now-int(body.get("at") or 0))
+    last_success=body.get("lastSuccessAt")
+    success_age=(max(0,now-int(last_success)) if last_success else None)
+    healthy=bool(body.get("ok")) and age<=int(max_age) and success_age is not None and success_age<=int(max_age)
+    status="HEALTHY" if healthy else ("FAILED" if body.get("ok") is False and age<=int(max_age) else "STALE")
     return {
         **body,
         "ageSeconds":age,
-        "healthy":age<=int(max_age),
-        "status":"HEALTHY" if age<=int(max_age) else "STALE",
+        "lastSuccessAgeSeconds":success_age,
+        "healthy":healthy,
+        "status":status,
         "heartbeat":str(HEARTBEAT),
     }
