@@ -36,14 +36,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@1e60f620b9541d6f92ee5244a0c6d9031c1e3b15
-        with:
-          node-version: "22"
-      - name: Install Node dependencies
-        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Runtime versions
+        run: |
+          python3 --version
+          node --version
       - name: Compile Python money-path modules
         run: python3 -m py_compile server.py src/predict_indexer.py src/predict_protocol.py
       - name: Run deterministic PREDICT indexer tests
