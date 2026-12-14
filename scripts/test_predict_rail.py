@@ -41,6 +41,8 @@ checks = {
     "judge_proof_receipts": 'id="predictProofReceipts"' in index and "latestReceipts" in app and "feeReceiptVerified" in app,
     "judge_proof_worker_health": 'id="predictProofWorker"' in index and "worker.healthy" in app,
     "judge_proof_readiness_states": "FULLY_VERIFIED" in app and "RECEIPT_DERIVED" in app and "WORKER_STALE" in app and "INDEXING" in app and "NO_DATA" in app,
+    "embedded_predict_indexer": "start_embedded_predict_indexer()" in server and "_embedded_predict_indexer_loop" in server and "sync_discovered" in server,
+    "embedded_predict_rehydrate": "STOCKLANA_PREDICT_BOOTSTRAP_MAX_PAGES" in server and "STOCKLANA_PREDICT_FULL_HISTORY" in server,
     "static_build_mainnet": 'predictCluster: "mainnet-beta"' in build and "predictMainnetRpcUrl" in build,
     "static_build_includes_predict": "src/predict-pmamm.js" in build and "src/predict-pmamm-app.js" in build,
     "no_secret_key_path": "secretKey" not in app and "PRIVATE_KEY" not in app,
