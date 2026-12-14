@@ -272,3 +272,29 @@ idx.DB=orig_db
 idx.HEARTBEAT=orig_hb
 tmp4.cleanup()
 print(json.dumps({'evidenceBundle':'PASS','commitment':bundle['evidenceCommitment']},indent=2))
+
+
+# Evidence commitment must be stable across volatile runtime timestamps.
+tmp5=tempfile.TemporaryDirectory()
+orig_db=idx.DB
+orig_hb=idx.HEARTBEAT
+idx.DB=pathlib.Path(tmp5.name)/'predict-index.json'
+idx.HEARTBEAT=pathlib.Path(tmp5.name)/'hb.json'
+db=idx._default()
+rec=idx._market_record(db,'mainnet-beta',MARKET)
+rec['events']={'exact1':et}
+rec['historyComplete']=True
+rec['ledgerHead']=idx._rebuild_commitments(rec['events'])
+idx._save(db)
+idx.write_worker_heartbeat({'ok':True,'service':'stocklana-api'})
+b1=idx.evidence_bundle('mainnet-beta')
+time_marker=b1['runtime']['generatedAt']
+idx.write_worker_heartbeat({'ok':True,'service':'stocklana-api','cycle':99})
+b2=idx.evidence_bundle('mainnet-beta')
+assert b1['evidenceCommitment']==b2['evidenceCommitment']
+assert 'worker' not in b1
+assert 'worker' in b1['runtime']
+idx.DB=orig_db
+idx.HEARTBEAT=orig_hb
+tmp5.cleanup()
+print(json.dumps({'stableEvidenceCommitment':'PASS','commitment':b1['evidenceCommitment']},indent=2))
