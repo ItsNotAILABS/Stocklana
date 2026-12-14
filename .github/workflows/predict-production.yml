@@ -13,7 +13,9 @@ on:
       - "package.json"
       - ".github/workflows/predict-production.yml"
   push:
-    branches: [main]
+    branches:
+      - main
+      - hackathon/predict-proof-readiness-2026-12-13
     paths:
       - "server.py"
       - "src/predict_*"
