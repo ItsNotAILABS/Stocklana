@@ -146,3 +146,29 @@ The worker writes `predict-indexer-heartbeat.json` after every cycle, including 
 `GET /api/predict/indexer/worker-status?maxAge=180`
 
 Use `railway-worker.json` for a separate worker service. Configure a persistent volume and the environment in `deploy/predict-indexer.env.example`. The API and worker must share the same durable state if the API is expected to read the worker's local JSON ledger; otherwise move the index to a shared durable datastore before claiming cross-service durability.
+
+
+## Embedded production indexer
+
+The normal `stocklana-api` process now starts the PREDICT indexer in a daemon thread by default. This removes the requirement for a second Railway service.
+
+Runtime loop:
+
+1. Discover PREDICT markets directly from Solana program accounts.
+2. Bootstrap historical receipts on the first cycle.
+3. Continue indexing on a fixed interval.
+4. Persist the evidence projection and heartbeat.
+5. Rebuild the projection from Solana after a fresh-container restart.
+6. Feed the judge proof room through the existing aggregate API.
+
+Configuration:
+
+- `STOCKLANA_PREDICT_EMBEDDED_INDEXER=1`
+- `STOCKLANA_PREDICT_INDEXER_CLUSTER=mainnet-beta`
+- `STOCKLANA_PREDICT_INDEX_INTERVAL=60`
+- `STOCKLANA_PREDICT_PAGE_SIZE=250`
+- `STOCKLANA_PREDICT_MAX_PAGES=4`
+- `STOCKLANA_PREDICT_BOOTSTRAP_MAX_PAGES=20`
+- `STOCKLANA_PREDICT_FULL_HISTORY=1`
+
+Solana is the durable source of truth; the local JSON index is a rebuildable materialized evidence cache. A mounted volume improves restart speed but is no longer a correctness dependency.
