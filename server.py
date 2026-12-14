@@ -77,7 +77,7 @@ def _embedded_predict_indexer_loop():
         cycle+=1
         started=time.time()
         try:
-            pages=bootstrap_pages if cycle==1 else steady_pages
+            pages=bootstrap_pages if cycle==1 or failure_streak>=3 else steady_pages
             out=predict_indexer.sync_discovered(
                 cluster,
                 full_history,
