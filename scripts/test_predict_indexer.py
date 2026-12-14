@@ -221,3 +221,14 @@ idx._fetch_transaction=orig_fetch
 idx.DB=orig_db
 tmp2.cleanup()
 print(json.dumps({'continuousHeadRefresh':'PASS','indexedTransactions':second_live['indexedTransactions']},indent=2))
+
+
+# Global discovery sync is single-flight: overlapping cycles must not race cursors.
+idx.SYNC_LOCK.acquire()
+try:
+    skipped=idx.sync_discovered('mainnet-beta',False,25,1,False)
+    assert skipped['skipped'] is True
+    assert skipped['reason']=='sync_already_running'
+finally:
+    idx.SYNC_LOCK.release()
+print(json.dumps({'singleFlight':'PASS'},indent=2))
