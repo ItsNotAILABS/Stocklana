@@ -1,0 +1,99 @@
+openapi: 3.1.0
+info:
+  title: Stocklana Infrastructure API
+  version: 1.0.0
+  description: Versioned Solana and fintech infrastructure APIs for PREDICT evidence, PreStocks data, market data, swap construction, and Solana Pay request construction.
+servers:
+  - url: https://api.stocklana.example
+security:
+  - StocklanaKey: []
+components:
+  securitySchemes:
+    StocklanaKey:
+      type: apiKey
+      in: header
+      name: X-Stocklana-Key
+  schemas:
+    Envelope:
+      type: object
+      properties:
+        data: {}
+        usageReceipt:
+          type: object
+paths:
+  /api/v1/capabilities:
+    get:
+      summary: Discover Stocklana infrastructure capabilities
+      responses:
+        "200":
+          description: Capability catalog and usage receipt
+  /api/v1/prestocks:
+    get:
+      summary: List current PreStocks assets
+      responses:
+        "200":
+          description: Asset list and usage receipt
+  /api/v1/markets:
+    get:
+      summary: List Stocklana markets
+      responses:
+        "200":
+          description: Market list and usage receipt
+  /api/v1/predict/markets:
+    get:
+      summary: List indexed PREDICT markets
+      parameters:
+        - in: query
+          name: cluster
+          schema: { type: string, enum: [mainnet-beta, devnet], default: mainnet-beta }
+      responses:
+        "200":
+          description: Indexed markets and usage receipt
+  /api/v1/predict/evidence:
+    get:
+      summary: Retrieve cryptographically committed PREDICT evidence
+      parameters:
+        - in: query
+          name: cluster
+          schema: { type: string, enum: [mainnet-beta, devnet], default: mainnet-beta }
+      responses:
+        "200":
+          description: Evidence bundle and usage receipt
+  /api/v1/solana/swap-order:
+    post:
+      summary: Construct a wallet-authorized Solana swap order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [inputMint, outputMint, amountAtomic, taker]
+              properties:
+                inputMint: { type: string }
+                outputMint: { type: string }
+                amountAtomic: { type: integer }
+                taker: { type: string }
+      responses:
+        "200":
+          description: Provider-prepared transaction/order payload and usage receipt
+  /api/v1/solana/pay-request:
+    post:
+      summary: Construct a Solana Pay request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recipient, amount]
+              properties:
+                recipient: { type: string }
+                amount: { type: number }
+                mint: { type: string }
+                label: { type: string }
+                message: { type: string }
+                memo: { type: string }
+      responses:
+        "201":
+          description: Solana Pay request and usage receipt

@@ -32,6 +32,7 @@ money_router=loadmod('money_router','money_router.py')
 prestock_object=loadmod('prestock_object','prestock_object.py')
 challenges=loadmod('challenges','challenges.py')
 predict_indexer=loadmod('predict_indexer','predict_indexer.py')
+partner_api=loadmod('partner_api','partner_api.py')
 
 SNAPSHOT=json.loads((ROOT/'data'/'prestocks-snapshot.json').read_text())
 USDC_MINT=os.getenv('STOCKLANA_USDC_MINT','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v')
@@ -173,6 +174,11 @@ class Handler(SimpleHTTPRequestHandler):
         raw=super().translate_path(path); rel=os.path.relpath(raw,os.getcwd()); return str(ROOT/rel)
     def body(self):
         n=int(self.headers.get('Content-Length','0') or 0); raw=self.rfile.read(n) if n else b'{}'; return json.loads(raw.decode() or '{}')
+    def partner(self,scope,route):
+        key=self.headers.get('X-Stocklana-Key','')
+        request_id=self.headers.get('X-Request-Id') or self.headers.get('Idempotency-Key')
+        return partner_api.authorize(key,scope,route,request_id)
+
     def trader(self,qs=None,payload=None):
         header=self.headers.get('Authorization','')
         token=header[7:] if header.startswith('Bearer ') else self.headers.get('X-Stocklana-Session','')
@@ -238,6 +244,28 @@ class Handler(SimpleHTTPRequestHandler):
         if path=='/api/config': return self.send_json({'network':f'solana-{SOLANA_NETWORK}','cluster':SOLANA_NETWORK,'walletCluster':SOLANA_NETWORK,'programCluster':PROGRAM_CLUSTER,'vaultAddress':VAULT_ADDRESS or None,'usdcMint':USDC_MINT,'programId':PROGRAM_ID or None,'programDeployed':bool(PROGRAM_ID),'rpcConfigured':bool(SOLANA_RPC),'rpcUrl':SOLANA_RPC,'programRpcUrl':PROGRAM_RPC,'programUsdcMint':PROGRAM_USDC_MINT,'architecture':'hybrid-solana-coordination'})
         if path=='/api/cmesh/config':
             return self.send_json({'name':'CipherMesh','symbol':'CMESH','role':'Stocklana platform token','isPreStock':False,'chain':'Robinhood Chain','chainId':CMESH_CHAIN_ID,'origin':'Pons','tokenAddress':CMESH_ADDRESS or None,'factory':CMESH_PONS_FACTORY,'explorer':'https://robinhoodchain.blockscout.com'})
+        if path=='/api/v1/capabilities':
+            authz=self.partner('capabilities:read',path)
+            return self.send_json({'data':{
+                'stocklana':partner_api.capabilities(),
+                'solana':solana_finance.capabilities(),
+                'predict':predict_indexer.capabilities(),
+                'network':SOLANA_NETWORK,
+            },'usageReceipt':authz['receipt']})
+        if path=='/api/v1/predict/evidence':
+            authz=self.partner('predict:read',path)
+            cluster=(qs.get('cluster') or ['mainnet-beta'])[0]
+            return self.send_json({'data':predict_indexer.evidence_bundle(cluster),'usageReceipt':authz['receipt']})
+        if path=='/api/v1/predict/markets':
+            authz=self.partner('predict:read',path)
+            cluster=(qs.get('cluster') or ['mainnet-beta'])[0]
+            return self.send_json({'data':predict_indexer.list_markets(cluster),'usageReceipt':authz['receipt']})
+        if path=='/api/v1/prestocks':
+            authz=self.partner('prestocks:read',path)
+            return self.send_json({'data':normalized_live_assets(),'usageReceipt':authz['receipt']})
+        if path=='/api/v1/markets':
+            authz=self.partner('markets:read',path)
+            return self.send_json({'data':market_store.list_markets(),'usageReceipt':authz['receipt']})
         if path=='/api/health':
             predict_status=predict_indexer.worker_status()
             predict_aggregate=predict_indexer.aggregate(os.getenv('STOCKLANA_PREDICT_INDEXER_CLUSTER','mainnet-beta'))
@@ -368,6 +396,35 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e: return self.send_json({'error':'invalid_json','detail':str(e)},400)
         p=urllib.parse.urlparse(self.path).path
         try:
+            if p=='/api/v1/admin/keys':
+                expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
+                if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
+                return self.send_json(partner_api.issue_key(
+                    payload.get('tenant'),payload.get('name'),payload.get('scopes'),payload.get('plan','developer'),
+                    payload.get('expiresAt'),payload.get('metadata')
+                ),201)
+            if p=='/api/v1/admin/keys/revoke':
+                expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
+                if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
+                return self.send_json(partner_api.revoke_key(payload.get('keyId')))
+            if p=='/api/v1/admin/keys/usage':
+                expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
+                if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
+                return self.send_json(partner_api.usage_summary(payload.get('keyId')))
+            if p=='/api/v1/solana/swap-order':
+                authz=self.partner('solana:construct',p)
+                out=solana_finance.wallet_swap_order(
+                    payload.get('inputMint'),payload.get('outputMint'),payload.get('amountAtomic'),
+                    payload.get('taker'),market_store.PRESTOCK_MINTS
+                )
+                return self.send_json({'data':out,'usageReceipt':authz['receipt']})
+            if p=='/api/v1/solana/pay-request':
+                authz=self.partner('payments:construct',p)
+                out=solana_finance.solana_pay_request(
+                    payload.get('recipient'),payload.get('amount'),payload.get('mint',USDC_MINT),
+                    payload.get('label','Stocklana Infrastructure'),payload.get('message','Payment'),payload.get('memo','')
+                )
+                return self.send_json({'data':out,'usageReceipt':authz['receipt']},201)
             if p=='/api/predict/indexer/rehydrate':
                 expected=os.getenv('STOCKLANA_INDEXER_TOKEN',''); supplied=self.headers.get('X-Stocklana-Indexer','')
                 if expected and not secrets.compare_digest(supplied,expected): return self.send_json({'error':'indexer_unauthorized'},401)
