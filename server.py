@@ -72,6 +72,7 @@ def _embedded_predict_indexer_loop():
     bootstrap_pages=max(steady_pages,min(100,int(os.getenv('STOCKLANA_PREDICT_BOOTSTRAP_MAX_PAGES','20'))))
     full_history=os.getenv('STOCKLANA_PREDICT_FULL_HISTORY','1')!='0'
     cycle=0
+    failure_streak=0
     while not _PREDICT_INDEXER_STOP.is_set():
         cycle+=1
         started=time.time()
@@ -84,6 +85,7 @@ def _embedded_predict_indexer_loop():
                 pages,
                 True,
             )
+            failure_streak=0
             predict_indexer.write_worker_heartbeat({
                 'service':'stocklana-api',
                 'mode':'embedded-indexer',
@@ -96,16 +98,19 @@ def _embedded_predict_indexer_loop():
                 'registry':out.get('registry'),
             })
         except Exception as exc:
+            failure_streak+=1
             predict_indexer.write_worker_heartbeat({
                 'service':'stocklana-api',
                 'mode':'embedded-indexer',
                 'ok':False,
+                'failureStreak':failure_streak,
                 'cluster':cluster,
                 'cycle':cycle,
                 'durationMs':int((time.time()-started)*1000),
                 'error':str(exc),
             })
-        _PREDICT_INDEXER_STOP.wait(interval)
+        sleep_for=interval if failure_streak==0 else min(300, interval*(2**min(failure_streak,4)))
+        _PREDICT_INDEXER_STOP.wait(sleep_for)
 
 def start_embedded_predict_indexer():
     global _PREDICT_INDEXER_THREAD
