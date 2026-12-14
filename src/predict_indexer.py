@@ -15,6 +15,7 @@ DATA.mkdir(parents=True, exist_ok=True)
 DB = DATA / "predict-index.json"
 HEARTBEAT = DATA / "predict-indexer-heartbeat.json"
 LOCK = threading.RLock()
+SYNC_LOCK = threading.Lock()
 
 PROGRAM_ID = os.getenv("STOCKLANA_PREDICT_PROGRAM_ID", "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y")
 MAINNET_USDC = os.getenv("STOCKLANA_PREDICT_MAINNET_USDC", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
@@ -382,16 +383,27 @@ def registry(cluster):
 
 
 def sync_discovered(cluster, full_history=False, page_size=250, max_pages=20, refresh=True):
-    reg=discover_markets(cluster) if refresh else registry(cluster)
-    markets=[row.get("market") for row in reg.get("markets") or [] if row.get("market")]
-    if not markets:
-        return {"cluster":_cluster(cluster)["cluster"],"requestedMarkets":0,"succeeded":0,"failed":0,"results":[],"aggregate":aggregate(cluster),"registry":reg}
-    out=sync_markets(cluster,markets,full_history,page_size,max_pages)
-    out["registry"]=reg
-    return out
+    if not SYNC_LOCK.acquire(blocking=False):
+        return {
+            "cluster":_cluster(cluster)["cluster"],
+            "skipped":True,
+            "reason":"sync_already_running",
+            "aggregate":aggregate(cluster),
+            "registry":registry(cluster),
+        }
+    try:
+        reg=discover_markets(cluster) if refresh else registry(cluster)
+        markets=[row.get("market") for row in reg.get("markets") or [] if row.get("market")]
+        if not markets:
+            return {"cluster":_cluster(cluster)["cluster"],"requestedMarkets":0,"succeeded":0,"failed":0,"results":[],"aggregate":aggregate(cluster),"registry":reg}
+        out=sync_markets(cluster,markets,full_history,page_size,max_pages)
+        out["registry"]=reg
+        return out
+    finally:
+        SYNC_LOCK.release()
 
 
-def sync_market(cluster, market, max_signatures=250, before=None):
+def sync_market(cluster, market, max_signatures=250, before=None, advance_history_cursor=True):
     cfg = _cluster(cluster)
     market = str(market or "").strip()
     if not market:
@@ -451,9 +463,10 @@ def sync_market(cluster, market, max_signatures=250, before=None):
             "oldestReturnedSignature": candidates[-1]["signature"] if candidates else None,
             "newestReturnedSignature": candidates[0]["signature"] if candidates else None,
         }
-        record["historyCursor"] = candidates[-1]["signature"] if candidates else record.get("historyCursor")
-        if len(candidates) < max_signatures:
-            record["historyComplete"] = True
+        if advance_history_cursor:
+            record["historyCursor"] = candidates[-1]["signature"] if candidates else record.get("historyCursor")
+            if len(candidates) < max_signatures:
+                record["historyComplete"] = True
         record["ledgerHead"] = _rebuild_commitments(events)
         _save(db)
         result = summarize_record(record)
@@ -477,6 +490,22 @@ def sync_market_history(cluster, market, page_size=250, max_pages=20, reset=Fals
             _save(db)
 
     pages = []
+    # Always refresh the newest page first. A completed historical backfill must
+    # continue ingesting newly-arrived swaps without rewinding the history cursor.
+    head = sync_market(cfg["cluster"], market, page_size, None, False)
+    head_scan = head.get("scan") or {}
+    pages.append({"mode":"head-refresh", **head_scan})
+    with LOCK:
+        db = _load()
+        record = _market_record(db, cfg["cluster"], market)
+        if not record.get("historyComplete") and not record.get("historyCursor"):
+            returned = int(head_scan.get("returnedSignatures") or 0)
+            oldest = head_scan.get("oldestReturnedSignature")
+            if returned < page_size:
+                record["historyComplete"] = True
+            elif oldest:
+                record["historyCursor"] = oldest
+            _save(db)
     for _ in range(max_pages):
         with LOCK:
             db = _load()
@@ -484,8 +513,8 @@ def sync_market_history(cluster, market, page_size=250, max_pages=20, reset=Fals
             if record.get("historyComplete"):
                 break
             cursor = record.get("historyCursor")
-        result = sync_market(cfg["cluster"], market, page_size, cursor)
-        pages.append(result.get("scan") or {})
+        result = sync_market(cfg["cluster"], market, page_size, cursor, True)
+        pages.append({"mode":"history-backfill", **(result.get("scan") or {})})
         scan = result.get("scan") or {}
         if not scan.get("returnedSignatures") or scan.get("returnedSignatures", 0) < page_size:
             break
@@ -505,6 +534,26 @@ def sync_market_history(cluster, market, page_size=250, max_pages=20, reset=Fals
     return out
 
 
+def proof_readiness(payload):
+    market_count = int((payload or {}).get("marketCount") or 0)
+    complete = int((payload or {}).get("historyCompleteMarkets") or 0)
+    swaps = int((payload or {}).get("successfulSwaps") or 0)
+    exact = int((payload or {}).get("exactFeeSwaps") or 0)
+    verified = int((payload or {}).get("receiptVerifiedFeeSwaps") or 0)
+    worker = (payload or {}).get("worker") or {}
+    if market_count == 0:
+        return {"state":"NO_DATA","rank":0,"reason":"no_indexed_markets"}
+    if not worker.get("healthy"):
+        return {"state":"WORKER_STALE","rank":1,"reason":"worker_not_healthy"}
+    if complete < market_count:
+        return {"state":"INDEXING","rank":2,"reason":"market_history_incomplete"}
+    if swaps == 0:
+        return {"state":"RECEIPT_DERIVED","rank":3,"reason":"history_complete_no_swaps"}
+    if exact < swaps or verified < exact:
+        return {"state":"RECEIPT_DERIVED","rank":3,"reason":"some_swap_fees_not_fully_verified"}
+    return {"state":"FULLY_VERIFIED","rank":4,"reason":"all_indexed_swap_fees_receipt_verified"}
+
+
 def aggregate(cluster=None):
     rows = list_markets(cluster)
     traders = set()
@@ -517,7 +566,7 @@ def aggregate(cluster=None):
         for receipt in row.get("latestReceipts") or []:
             receipts.append({**receipt, "market": row.get("market")})
     receipts.sort(key=lambda row:(int(row.get("slot") or 0),str(row.get("signature") or "")), reverse=True)
-    return {
+    result = {
         "cluster": _cluster(cluster)["cluster"] if cluster else "all",
         "marketCount": len(rows),
         "historyCompleteMarkets": sum(1 for row in rows if row.get("historyComplete")),
@@ -539,6 +588,8 @@ def aggregate(cluster=None):
         "metricStatus": "RECEIPT_DERIVED",
         "markets": rows,
     }
+    result["readiness"] = proof_readiness(result)
+    return result
 
 
 def sync_markets(cluster, markets, full_history=False, page_size=250, max_pages=20):
@@ -583,6 +634,85 @@ def list_markets(cluster=None):
     return sorted(rows, key=lambda row: int(row.get("lastIndexedAt") or 0), reverse=True)
 
 
+def evidence_bundle(cluster="mainnet-beta"):
+    cfg=_cluster(cluster)
+    agg=aggregate(cfg["cluster"])
+    reg=registry(cfg["cluster"])
+    market_heads=sorted([
+        {
+            "market":row.get("market"),
+            "ledgerHead":row.get("ledgerHead"),
+            "lastSlot":row.get("lastSlot"),
+            "historyComplete":bool(row.get("historyComplete")),
+        }
+        for row in agg.get("markets") or []
+    ], key=lambda row:str(row.get("market") or ""))
+    evidence={
+        "version":1,
+        "cluster":cfg["cluster"],
+        "programId":PROGRAM_ID,
+        "protocolSourceCommit":predict_protocol.SOURCE_COMMIT,
+        "readiness":agg.get("readiness"),
+        "aggregate":{
+            "marketCount":agg.get("marketCount",0),
+            "historyCompleteMarkets":agg.get("historyCompleteMarkets",0),
+            "successfulSwaps":agg.get("successfulSwaps",0),
+            "uniqueSwapSigners":agg.get("uniqueSwapSigners",0),
+            "grossObservedCollateralFlow":agg.get("grossObservedCollateralFlow",0),
+            "exactSwapFees":agg.get("exactSwapFees",0),
+            "exactDaoFees":agg.get("exactDaoFees",0),
+            "exactCreatorFees":agg.get("exactCreatorFees",0),
+            "receiptVerifiedFeeSwaps":agg.get("receiptVerifiedFeeSwaps",0),
+        },
+        "marketLedgerHeads":market_heads,
+        "latestReceipts":agg.get("latestReceipts") or [],
+    }
+    commitment=hashlib.blake2b(_canonical(evidence),digest_size=64).hexdigest()
+    return {
+        **evidence,
+        "evidenceCommitment":commitment,
+        "runtime":{
+            "generatedAt":int(time.time()),
+            "registryUpdatedAt":reg.get("updatedAt"),
+            "worker":agg.get("worker") or {},
+        },
+    }
+
+
+def rehydrate_from_chain(cluster="mainnet-beta", page_size=250, max_pages=20):
+    cfg=_cluster(cluster)
+    if not SYNC_LOCK.acquire(blocking=False):
+        return {"cluster":cfg["cluster"],"ok":False,"reason":"sync_already_running"}
+    try:
+        reg=discover_markets(cfg["cluster"])
+        markets=[row.get("market") for row in reg.get("markets") or [] if row.get("market")]
+        with LOCK:
+            db=_load()
+            for market in markets:
+                record=_market_record(db,cfg["cluster"],market)
+                record["historyCursor"]=None
+                record["historyComplete"]=False
+            _save(db)
+        results=[]
+        for market in markets:
+            try:
+                results.append({"market":market,"ok":True,"result":sync_market_history(cfg["cluster"],market,page_size,max_pages,False)})
+            except Exception as exc:
+                results.append({"market":market,"ok":False,"error":str(exc)})
+        bundle=evidence_bundle(cfg["cluster"])
+        return {
+            "cluster":cfg["cluster"],
+            "ok":all(row.get("ok") for row in results),
+            "markets":len(markets),
+            "succeeded":sum(1 for row in results if row.get("ok")),
+            "failed":sum(1 for row in results if not row.get("ok")),
+            "results":results,
+            "evidence":bundle,
+        }
+    finally:
+        SYNC_LOCK.release()
+
+
 def capabilities():
     return {
         "version": 1,
@@ -608,13 +738,26 @@ def capabilities():
 
 
 def write_worker_heartbeat(payload):
+    now = int(time.time())
+    previous = {}
+    if HEARTBEAT.exists():
+        try:
+            previous = json.loads(HEARTBEAT.read_text(encoding="utf-8"))
+        except Exception:
+            previous = {}
     body = {
-        "service": "stocklana-predict-indexer",
-        "at": int(time.time()),
+        "service": previous.get("service") or "stocklana-predict-indexer",
+        "at": now,
         "dataDir": str(DATA),
         "database": str(DB),
         **(payload or {}),
     }
+    if body.get("ok"):
+        body["lastSuccessAt"] = now
+        body["failureStreak"] = 0
+    else:
+        body["lastSuccessAt"] = previous.get("lastSuccessAt")
+        body["failureStreak"] = int((payload or {}).get("failureStreak") or previous.get("failureStreak") or 0)
     tmp = HEARTBEAT.with_suffix(".tmp")
     tmp.write_text(json.dumps(body, indent=2, sort_keys=True), encoding="utf-8")
     tmp.replace(HEARTBEAT)
@@ -643,11 +786,17 @@ def worker_status(max_age=180):
             "database":str(DB),
             "heartbeat":str(HEARTBEAT),
         }
-    age=max(0,int(time.time())-int(body.get("at") or 0))
+    now=int(time.time())
+    age=max(0,now-int(body.get("at") or 0))
+    last_success=body.get("lastSuccessAt")
+    success_age=(max(0,now-int(last_success)) if last_success else None)
+    healthy=bool(body.get("ok")) and age<=int(max_age) and success_age is not None and success_age<=int(max_age)
+    status="HEALTHY" if healthy else ("FAILED" if body.get("ok") is False and age<=int(max_age) else "STALE")
     return {
         **body,
         "ageSeconds":age,
-        "healthy":age<=int(max_age),
-        "status":"HEALTHY" if age<=int(max_age) else "STALE",
+        "lastSuccessAgeSeconds":success_age,
+        "healthy":healthy,
+        "status":status,
         "heartbeat":str(HEARTBEAT),
     }

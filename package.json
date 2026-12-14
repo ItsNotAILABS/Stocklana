@@ -20,7 +20,9 @@
     "deploy:program:devnet": "STOCKLANA_PROGRAM_CLUSTER=devnet bash scripts/deploy_solana_cluster.sh",
     "deploy:program:mainnet": "STOCKLANA_PROGRAM_CLUSTER=mainnet-beta bash scripts/deploy_solana_cluster.sh",
     "verify:predict": "python3 scripts/test_predict_rail.py",
-    "verify:money-app": "python3 scripts/test_money_app_ux.py"
+    "verify:money-app": "python3 scripts/test_money_app_ux.py",
+    "verify:predict-indexer": "python3 scripts/test_predict_indexer.py",
+    "verify:predict-release": "python3 -m py_compile server.py src/predict_indexer.py src/predict_protocol.py && python3 scripts/test_predict_indexer.py && python3 scripts/test_predict_rail.py && node scripts/build_static_release.mjs"
   },
   "dependencies": {
     "@ardrive/turbo-sdk": "^1.43.0",

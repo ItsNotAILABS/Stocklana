@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, importlib.util, json, os, pathlib, sys, time, urllib.parse, urllib.request, secrets
+import argparse, importlib.util, json, os, pathlib, sys, time, urllib.parse, urllib.request, secrets, threading
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 ROOT=pathlib.Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'src'))
@@ -60,6 +60,72 @@ def normalized_live_assets():
     except Exception:
         pass
     _ASSET_CACHE.update({'at':now,'data':SNAPSHOT}); return SNAPSHOT
+
+_PREDICT_INDEXER_THREAD=None
+_PREDICT_INDEXER_STOP=threading.Event()
+
+def _embedded_predict_indexer_loop():
+    cluster=os.getenv('STOCKLANA_PREDICT_INDEXER_CLUSTER','mainnet-beta').strip().lower()
+    interval=max(15,int(os.getenv('STOCKLANA_PREDICT_INDEX_INTERVAL','60')))
+    page_size=max(25,min(500,int(os.getenv('STOCKLANA_PREDICT_PAGE_SIZE','250'))))
+    steady_pages=max(1,min(100,int(os.getenv('STOCKLANA_PREDICT_MAX_PAGES','4'))))
+    bootstrap_pages=max(steady_pages,min(100,int(os.getenv('STOCKLANA_PREDICT_BOOTSTRAP_MAX_PAGES','20'))))
+    full_history=os.getenv('STOCKLANA_PREDICT_FULL_HISTORY','1')!='0'
+    cycle=0
+    failure_streak=0
+    while not _PREDICT_INDEXER_STOP.is_set():
+        cycle+=1
+        started=time.time()
+        try:
+            pages=bootstrap_pages if cycle==1 or failure_streak>=3 else steady_pages
+            out=predict_indexer.sync_discovered(
+                cluster,
+                full_history,
+                page_size,
+                pages,
+                True,
+            )
+            failure_streak=0
+            predict_indexer.write_worker_heartbeat({
+                'service':'stocklana-api',
+                'mode':'embedded-indexer',
+                'ok':True,
+                'cluster':cluster,
+                'cycle':cycle,
+                'durationMs':int((time.time()-started)*1000),
+                'fullHistory':bool(full_history),
+                'aggregate':out.get('aggregate'),
+                'registry':out.get('registry'),
+            })
+        except Exception as exc:
+            failure_streak+=1
+            predict_indexer.write_worker_heartbeat({
+                'service':'stocklana-api',
+                'mode':'embedded-indexer',
+                'ok':False,
+                'failureStreak':failure_streak,
+                'cluster':cluster,
+                'cycle':cycle,
+                'durationMs':int((time.time()-started)*1000),
+                'error':str(exc),
+            })
+        sleep_for=interval if failure_streak==0 else min(300, interval*(2**min(failure_streak,4)))
+        _PREDICT_INDEXER_STOP.wait(sleep_for)
+
+def start_embedded_predict_indexer():
+    global _PREDICT_INDEXER_THREAD
+    if os.getenv('STOCKLANA_PREDICT_EMBEDDED_INDEXER','1')=='0':
+        return False
+    if _PREDICT_INDEXER_THREAD and _PREDICT_INDEXER_THREAD.is_alive():
+        return True
+    _PREDICT_INDEXER_STOP.clear()
+    _PREDICT_INDEXER_THREAD=threading.Thread(
+        target=_embedded_predict_indexer_loop,
+        name='stocklana-predict-indexer',
+        daemon=True,
+    )
+    _PREDICT_INDEXER_THREAD.start()
+    return True
 
 def ensure_seed_markets():
     existing={m['id'] for m in market_store.list_markets()}
@@ -172,12 +238,31 @@ class Handler(SimpleHTTPRequestHandler):
         if path=='/api/config': return self.send_json({'network':f'solana-{SOLANA_NETWORK}','cluster':SOLANA_NETWORK,'walletCluster':SOLANA_NETWORK,'programCluster':PROGRAM_CLUSTER,'vaultAddress':VAULT_ADDRESS or None,'usdcMint':USDC_MINT,'programId':PROGRAM_ID or None,'programDeployed':bool(PROGRAM_ID),'rpcConfigured':bool(SOLANA_RPC),'rpcUrl':SOLANA_RPC,'programRpcUrl':PROGRAM_RPC,'programUsdcMint':PROGRAM_USDC_MINT,'architecture':'hybrid-solana-coordination'})
         if path=='/api/cmesh/config':
             return self.send_json({'name':'CipherMesh','symbol':'CMESH','role':'Stocklana platform token','isPreStock':False,'chain':'Robinhood Chain','chainId':CMESH_CHAIN_ID,'origin':'Pons','tokenAddress':CMESH_ADDRESS or None,'factory':CMESH_PONS_FACTORY,'explorer':'https://robinhoodchain.blockscout.com'})
-        if path=='/api/health': return self.send_json({'ok':True,'service':'stocklana','mode':'market-clearing-vault','marketLifecycle':['create','quote','trade','transfer-position','resolve','redeem'],'finance':['vault','internal-transfer','receipts','onramp-routing'],'crypto':pq_crypto.public_metadata()})
+        if path=='/api/health':
+            predict_status=predict_indexer.worker_status()
+            predict_aggregate=predict_indexer.aggregate(os.getenv('STOCKLANA_PREDICT_INDEXER_CLUSTER','mainnet-beta'))
+            return self.send_json({
+                'ok':True,
+                'service':'stocklana',
+                'mode':'market-clearing-vault',
+                'marketLifecycle':['create','quote','trade','transfer-position','resolve','redeem'],
+                'finance':['vault','internal-transfer','receipts','onramp-routing'],
+                'crypto':pq_crypto.public_metadata(),
+                'predict':{
+                    'embedded':bool(_PREDICT_INDEXER_THREAD and _PREDICT_INDEXER_THREAD.is_alive()),
+                    'worker':predict_status,
+                    'readiness':predict_aggregate.get('readiness'),
+                    'marketCount':predict_aggregate.get('marketCount',0),
+                    'successfulSwaps':predict_aggregate.get('successfulSwaps',0),
+                    'receiptVerifiedFeeSwaps':predict_aggregate.get('receiptVerifiedFeeSwaps',0),
+                }
+            })
         if path=='/api/predict/indexer': return self.send_json(predict_indexer.capabilities())
         if path=='/api/predict/indexer/markets': return self.send_json({'markets':predict_indexer.list_markets((qs.get('cluster') or [None])[0])})
         if path=='/api/predict/indexer/aggregate': return self.send_json(predict_indexer.aggregate((qs.get('cluster') or [None])[0]))
         if path=='/api/predict/indexer/registry': return self.send_json(predict_indexer.registry((qs.get('cluster') or ['mainnet-beta'])[0]))
         if path=='/api/predict/indexer/worker-status': return self.send_json(predict_indexer.worker_status((qs.get('maxAge') or ['180'])[0]))
+        if path=='/api/predict/indexer/evidence': return self.send_json(predict_indexer.evidence_bundle((qs.get('cluster') or ['mainnet-beta'])[0]))
         if path.startswith('/api/predict/indexer/market/'):
             market=urllib.parse.unquote(path.rsplit('/',1)[-1]); cluster=(qs.get('cluster') or ['mainnet-beta'])[0]; limit=(qs.get('limit') or ['50'])[0]
             return self.send_json(predict_indexer.evidence(cluster,market,limit))
@@ -283,6 +368,11 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e: return self.send_json({'error':'invalid_json','detail':str(e)},400)
         p=urllib.parse.urlparse(self.path).path
         try:
+            if p=='/api/predict/indexer/rehydrate':
+                expected=os.getenv('STOCKLANA_INDEXER_TOKEN',''); supplied=self.headers.get('X-Stocklana-Indexer','')
+                if expected and not secrets.compare_digest(supplied,expected): return self.send_json({'error':'indexer_unauthorized'},401)
+                if not expected and os.getenv('STOCKLANA_DEV_INDEXER')!='1': return self.send_json({'error':'indexer_not_configured'},503)
+                return self.send_json(predict_indexer.rehydrate_from_chain(payload.get('cluster','mainnet-beta'),payload.get('pageSize',250),payload.get('maxPages',20)))
             if p=='/api/predict/indexer/discover':
                 expected=os.getenv('STOCKLANA_INDEXER_TOKEN',''); supplied=self.headers.get('X-Stocklana-Indexer','')
                 if expected and not secrets.compare_digest(supplied,expected): return self.send_json({'error':'indexer_unauthorized'},401)
@@ -573,4 +663,5 @@ class Handler(SimpleHTTPRequestHandler):
 
 if __name__=='__main__':
     ensure_seed_markets()
+    start_embedded_predict_indexer()
     p=argparse.ArgumentParser(); p.add_argument('--host',default='127.0.0.1'); p.add_argument('--port',type=int,default=5173); a=p.parse_args(); os.chdir(ROOT); print(f'Stocklana http://{a.host}:{a.port}'); ThreadingHTTPServer((a.host,a.port),Handler).serve_forever()

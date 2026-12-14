@@ -188,3 +188,113 @@ print(json.dumps({
   'daoRaw':fa['daoFeeRaw'],
   'creatorRaw':fa['creatorFeeRaw']
 },indent=2))
+
+
+# Completed history must still ingest newly-arrived head transactions.
+orig_rpc=idx._rpc
+orig_fetch=idx._fetch_transaction
+orig_db=idx.DB
+tmp2=tempfile.TemporaryDirectory()
+idx.DB=pathlib.Path(tmp2.name)/'predict-index.json'
+phase={'n':0}
+def live_rpc(cluster,method,params,timeout=18):
+    assert method=='getSignaturesForAddress'
+    before=(params[1] or {}).get('before')
+    if before:
+        return []
+    return ([{'signature':'live2'},{'signature':'live1'}] if phase['n'] else [{'signature':'live1'}])
+def live_fetch(cluster,signature):
+    slot={'live1':10,'live2':11}[signature]
+    return signature,tx(slot=slot,success=True,swap=True)
+idx._rpc=live_rpc
+idx._fetch_transaction=live_fetch
+first_live=idx.sync_market_history('mainnet-beta',MARKET,page_size=5,max_pages=2,reset=True)
+assert first_live['historyComplete'] is True
+assert first_live['indexedTransactions']==1
+phase['n']=1
+second_live=idx.sync_market_history('mainnet-beta',MARKET,page_size=5,max_pages=2)
+assert second_live['historyComplete'] is True
+assert second_live['indexedTransactions']==2
+assert second_live['successfulSwaps']==2
+idx._rpc=orig_rpc
+idx._fetch_transaction=orig_fetch
+idx.DB=orig_db
+tmp2.cleanup()
+print(json.dumps({'continuousHeadRefresh':'PASS','indexedTransactions':second_live['indexedTransactions']},indent=2))
+
+
+# Global discovery sync is single-flight: overlapping cycles must not race cursors.
+idx.SYNC_LOCK.acquire()
+try:
+    skipped=idx.sync_discovered('mainnet-beta',False,25,1,False)
+    assert skipped['skipped'] is True
+    assert skipped['reason']=='sync_already_running'
+finally:
+    idx.SYNC_LOCK.release()
+print(json.dumps({'singleFlight':'PASS'},indent=2))
+
+
+# Heartbeat preserves last successful cycle across later failures.
+orig_hb=idx.HEARTBEAT
+tmp3=tempfile.TemporaryDirectory()
+idx.HEARTBEAT=pathlib.Path(tmp3.name)/'hb.json'
+ok=idx.write_worker_heartbeat({'ok':True,'service':'stocklana-api','cycle':1})
+assert ok['lastSuccessAt']
+failed_hb=idx.write_worker_heartbeat({'ok':False,'service':'stocklana-api','cycle':2,'failureStreak':1,'error':'rpc'})
+assert failed_hb['lastSuccessAt']==ok['lastSuccessAt']
+status=idx.worker_status(180)
+assert status['status']=='FAILED'
+assert status['healthy'] is False
+idx.HEARTBEAT=orig_hb
+tmp3.cleanup()
+print(json.dumps({'heartbeatRecovery':'PASS'},indent=2))
+
+
+# Evidence bundle is deterministic over current materialized state and carries a commitment.
+tmp4=tempfile.TemporaryDirectory()
+orig_db=idx.DB
+orig_hb=idx.HEARTBEAT
+idx.DB=pathlib.Path(tmp4.name)/'predict-index.json'
+idx.HEARTBEAT=pathlib.Path(tmp4.name)/'hb.json'
+db=idx._default()
+rec=idx._market_record(db,'mainnet-beta',MARKET)
+rec['events']={'exact1':et}
+rec['historyComplete']=True
+rec['ledgerHead']=idx._rebuild_commitments(rec['events'])
+idx._save(db)
+idx.write_worker_heartbeat({'ok':True,'service':'stocklana-api'})
+bundle=idx.evidence_bundle('mainnet-beta')
+assert bundle['aggregate']['marketCount']==1
+assert bundle['aggregate']['successfulSwaps']==1
+assert len(bundle['evidenceCommitment'])==128
+assert bundle['marketLedgerHeads'][0]['ledgerHead']==rec['ledgerHead']
+idx.DB=orig_db
+idx.HEARTBEAT=orig_hb
+tmp4.cleanup()
+print(json.dumps({'evidenceBundle':'PASS','commitment':bundle['evidenceCommitment']},indent=2))
+
+
+# Evidence commitment must be stable across volatile runtime timestamps.
+tmp5=tempfile.TemporaryDirectory()
+orig_db=idx.DB
+orig_hb=idx.HEARTBEAT
+idx.DB=pathlib.Path(tmp5.name)/'predict-index.json'
+idx.HEARTBEAT=pathlib.Path(tmp5.name)/'hb.json'
+db=idx._default()
+rec=idx._market_record(db,'mainnet-beta',MARKET)
+rec['events']={'exact1':et}
+rec['historyComplete']=True
+rec['ledgerHead']=idx._rebuild_commitments(rec['events'])
+idx._save(db)
+idx.write_worker_heartbeat({'ok':True,'service':'stocklana-api'})
+b1=idx.evidence_bundle('mainnet-beta')
+time_marker=b1['runtime']['generatedAt']
+idx.write_worker_heartbeat({'ok':True,'service':'stocklana-api','cycle':99})
+b2=idx.evidence_bundle('mainnet-beta')
+assert b1['evidenceCommitment']==b2['evidenceCommitment']
+assert 'worker' not in b1
+assert 'worker' in b1['runtime']
+idx.DB=orig_db
+idx.HEARTBEAT=orig_hb
+tmp5.cleanup()
+print(json.dumps({'stableEvidenceCommitment':'PASS','commitment':b1['evidenceCommitment']},indent=2))
