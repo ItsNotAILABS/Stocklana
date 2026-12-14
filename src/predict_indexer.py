@@ -15,6 +15,7 @@ DATA.mkdir(parents=True, exist_ok=True)
 DB = DATA / "predict-index.json"
 HEARTBEAT = DATA / "predict-indexer-heartbeat.json"
 LOCK = threading.RLock()
+SYNC_LOCK = threading.Lock()
 
 PROGRAM_ID = os.getenv("STOCKLANA_PREDICT_PROGRAM_ID", "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y")
 MAINNET_USDC = os.getenv("STOCKLANA_PREDICT_MAINNET_USDC", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
@@ -382,13 +383,24 @@ def registry(cluster):
 
 
 def sync_discovered(cluster, full_history=False, page_size=250, max_pages=20, refresh=True):
-    reg=discover_markets(cluster) if refresh else registry(cluster)
-    markets=[row.get("market") for row in reg.get("markets") or [] if row.get("market")]
-    if not markets:
-        return {"cluster":_cluster(cluster)["cluster"],"requestedMarkets":0,"succeeded":0,"failed":0,"results":[],"aggregate":aggregate(cluster),"registry":reg}
-    out=sync_markets(cluster,markets,full_history,page_size,max_pages)
-    out["registry"]=reg
-    return out
+    if not SYNC_LOCK.acquire(blocking=False):
+        return {
+            "cluster":_cluster(cluster)["cluster"],
+            "skipped":True,
+            "reason":"sync_already_running",
+            "aggregate":aggregate(cluster),
+            "registry":registry(cluster),
+        }
+    try:
+        reg=discover_markets(cluster) if refresh else registry(cluster)
+        markets=[row.get("market") for row in reg.get("markets") or [] if row.get("market")]
+        if not markets:
+            return {"cluster":_cluster(cluster)["cluster"],"requestedMarkets":0,"succeeded":0,"failed":0,"results":[],"aggregate":aggregate(cluster),"registry":reg}
+        out=sync_markets(cluster,markets,full_history,page_size,max_pages)
+        out["registry"]=reg
+        return out
+    finally:
+        SYNC_LOCK.release()
 
 
 def sync_market(cluster, market, max_signatures=250, before=None, advance_history_cursor=True):
