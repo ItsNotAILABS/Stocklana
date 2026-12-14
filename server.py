@@ -262,6 +262,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path=='/api/predict/indexer/aggregate': return self.send_json(predict_indexer.aggregate((qs.get('cluster') or [None])[0]))
         if path=='/api/predict/indexer/registry': return self.send_json(predict_indexer.registry((qs.get('cluster') or ['mainnet-beta'])[0]))
         if path=='/api/predict/indexer/worker-status': return self.send_json(predict_indexer.worker_status((qs.get('maxAge') or ['180'])[0]))
+        if path=='/api/predict/indexer/evidence': return self.send_json(predict_indexer.evidence_bundle((qs.get('cluster') or ['mainnet-beta'])[0]))
         if path.startswith('/api/predict/indexer/market/'):
             market=urllib.parse.unquote(path.rsplit('/',1)[-1]); cluster=(qs.get('cluster') or ['mainnet-beta'])[0]; limit=(qs.get('limit') or ['50'])[0]
             return self.send_json(predict_indexer.evidence(cluster,market,limit))
@@ -367,6 +368,11 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e: return self.send_json({'error':'invalid_json','detail':str(e)},400)
         p=urllib.parse.urlparse(self.path).path
         try:
+            if p=='/api/predict/indexer/rehydrate':
+                expected=os.getenv('STOCKLANA_INDEXER_TOKEN',''); supplied=self.headers.get('X-Stocklana-Indexer','')
+                if expected and not secrets.compare_digest(supplied,expected): return self.send_json({'error':'indexer_unauthorized'},401)
+                if not expected and os.getenv('STOCKLANA_DEV_INDEXER')!='1': return self.send_json({'error':'indexer_not_configured'},503)
+                return self.send_json(predict_indexer.rehydrate_from_chain(payload.get('cluster','mainnet-beta'),payload.get('pageSize',250),payload.get('maxPages',20)))
             if p=='/api/predict/indexer/discover':
                 expected=os.getenv('STOCKLANA_INDEXER_TOKEN',''); supplied=self.headers.get('X-Stocklana-Indexer','')
                 if expected and not secrets.compare_digest(supplied,expected): return self.send_json({'error':'indexer_unauthorized'},401)
