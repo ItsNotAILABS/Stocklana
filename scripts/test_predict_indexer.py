@@ -232,3 +232,19 @@ try:
 finally:
     idx.SYNC_LOCK.release()
 print(json.dumps({'singleFlight':'PASS'},indent=2))
+
+
+# Heartbeat preserves last successful cycle across later failures.
+orig_hb=idx.HEARTBEAT
+tmp3=tempfile.TemporaryDirectory()
+idx.HEARTBEAT=pathlib.Path(tmp3.name)/'hb.json'
+ok=idx.write_worker_heartbeat({'ok':True,'service':'stocklana-api','cycle':1})
+assert ok['lastSuccessAt']
+failed_hb=idx.write_worker_heartbeat({'ok':False,'service':'stocklana-api','cycle':2,'failureStreak':1,'error':'rpc'})
+assert failed_hb['lastSuccessAt']==ok['lastSuccessAt']
+status=idx.worker_status(180)
+assert status['status']=='FAILED'
+assert status['healthy'] is False
+idx.HEARTBEAT=orig_hb
+tmp3.cleanup()
+print(json.dumps({'heartbeatRecovery':'PASS'},indent=2))
