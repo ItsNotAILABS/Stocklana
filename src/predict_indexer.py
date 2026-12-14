@@ -481,7 +481,19 @@ def sync_market_history(cluster, market, page_size=250, max_pages=20, reset=Fals
     # Always refresh the newest page first. A completed historical backfill must
     # continue ingesting newly-arrived swaps without rewinding the history cursor.
     head = sync_market(cfg["cluster"], market, page_size, None, False)
-    pages.append({"mode":"head-refresh", **(head.get("scan") or {})})
+    head_scan = head.get("scan") or {}
+    pages.append({"mode":"head-refresh", **head_scan})
+    with LOCK:
+        db = _load()
+        record = _market_record(db, cfg["cluster"], market)
+        if not record.get("historyComplete") and not record.get("historyCursor"):
+            returned = int(head_scan.get("returnedSignatures") or 0)
+            oldest = head_scan.get("oldestReturnedSignature")
+            if returned < page_size:
+                record["historyComplete"] = True
+            elif oldest:
+                record["historyCursor"] = oldest
+            _save(db)
     for _ in range(max_pages):
         with LOCK:
             db = _load()
