@@ -7,6 +7,7 @@ app = (ROOT / "src" / "predict-pmamm-app.js").read_text(encoding="utf-8")
 index = (ROOT / "index.html").read_text(encoding="utf-8")
 runtime = (ROOT / "runtime-config.js").read_text(encoding="utf-8")
 build = (ROOT / "scripts" / "build_static_release.mjs").read_text(encoding="utf-8")
+server = (ROOT / "server.py").read_text(encoding="utf-8")
 
 checks = {
     "browser_loader": 'import("./predict-pmamm-app.js")' in loader and 'Buffer' in loader,
