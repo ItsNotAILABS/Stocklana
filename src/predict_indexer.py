@@ -391,7 +391,7 @@ def sync_discovered(cluster, full_history=False, page_size=250, max_pages=20, re
     return out
 
 
-def sync_market(cluster, market, max_signatures=250, before=None):
+def sync_market(cluster, market, max_signatures=250, before=None, advance_history_cursor=True):
     cfg = _cluster(cluster)
     market = str(market or "").strip()
     if not market:
@@ -451,9 +451,10 @@ def sync_market(cluster, market, max_signatures=250, before=None):
             "oldestReturnedSignature": candidates[-1]["signature"] if candidates else None,
             "newestReturnedSignature": candidates[0]["signature"] if candidates else None,
         }
-        record["historyCursor"] = candidates[-1]["signature"] if candidates else record.get("historyCursor")
-        if len(candidates) < max_signatures:
-            record["historyComplete"] = True
+        if advance_history_cursor:
+            record["historyCursor"] = candidates[-1]["signature"] if candidates else record.get("historyCursor")
+            if len(candidates) < max_signatures:
+                record["historyComplete"] = True
         record["ledgerHead"] = _rebuild_commitments(events)
         _save(db)
         result = summarize_record(record)
@@ -477,6 +478,10 @@ def sync_market_history(cluster, market, page_size=250, max_pages=20, reset=Fals
             _save(db)
 
     pages = []
+    # Always refresh the newest page first. A completed historical backfill must
+    # continue ingesting newly-arrived swaps without rewinding the history cursor.
+    head = sync_market(cfg["cluster"], market, page_size, None, False)
+    pages.append({"mode":"head-refresh", **(head.get("scan") or {})})
     for _ in range(max_pages):
         with LOCK:
             db = _load()
@@ -484,8 +489,8 @@ def sync_market_history(cluster, market, page_size=250, max_pages=20, reset=Fals
             if record.get("historyComplete"):
                 break
             cursor = record.get("historyCursor")
-        result = sync_market(cfg["cluster"], market, page_size, cursor)
-        pages.append(result.get("scan") or {})
+        result = sync_market(cfg["cluster"], market, page_size, cursor, True)
+        pages.append({"mode":"history-backfill", **(result.get("scan") or {})})
         scan = result.get("scan") or {}
         if not scan.get("returnedSignatures") or scan.get("returnedSignatures", 0) < page_size:
             break
