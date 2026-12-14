@@ -647,11 +647,11 @@ def evidence_bundle(cluster="mainnet-beta"):
         }
         for row in agg.get("markets") or []
     ], key=lambda row:str(row.get("market") or ""))
-    core={
+    evidence={
         "version":1,
         "cluster":cfg["cluster"],
         "programId":PROGRAM_ID,
-        "generatedAt":int(time.time()),
+        "protocolSourceCommit":predict_protocol.SOURCE_COMMIT,
         "readiness":agg.get("readiness"),
         "aggregate":{
             "marketCount":agg.get("marketCount",0),
@@ -664,17 +664,19 @@ def evidence_bundle(cluster="mainnet-beta"):
             "exactCreatorFees":agg.get("exactCreatorFees",0),
             "receiptVerifiedFeeSwaps":agg.get("receiptVerifiedFeeSwaps",0),
         },
-        "registry":{
-            "marketCount":reg.get("marketCount",0),
-            "updatedAt":reg.get("updatedAt"),
-        },
         "marketLedgerHeads":market_heads,
         "latestReceipts":agg.get("latestReceipts") or [],
-        "worker":agg.get("worker") or {},
-        "protocolSourceCommit":predict_protocol.SOURCE_COMMIT,
     }
-    core["evidenceCommitment"]=hashlib.blake2b(_canonical(core),digest_size=64).hexdigest()
-    return core
+    commitment=hashlib.blake2b(_canonical(evidence),digest_size=64).hexdigest()
+    return {
+        **evidence,
+        "evidenceCommitment":commitment,
+        "runtime":{
+            "generatedAt":int(time.time()),
+            "registryUpdatedAt":reg.get("updatedAt"),
+            "worker":agg.get("worker") or {},
+        },
+    }
 
 
 def rehydrate_from_chain(cluster="mainnet-beta", page_size=250, max_pages=20):
