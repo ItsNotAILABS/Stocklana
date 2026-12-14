@@ -31,30 +31,38 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  compile:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Runtime versions
-        run: |
-          python3 --version
-          node --version
-      - name: Compile Python money-path modules
-        run: |
-          set -o pipefail
-          python3 -m py_compile server.py src/predict_indexer.py src/predict_protocol.py 2>&1 | tee /tmp/compile.log
-      - name: Run deterministic PREDICT indexer tests
-        run: |
-          set -o pipefail
-          python3 scripts/test_predict_indexer.py 2>&1 | tee /tmp/indexer.log
-      - name: Run PREDICT browser/runtime guards
-        run: |
-          set -o pipefail
-          python3 scripts/test_predict_rail.py 2>&1 | tee /tmp/rail.log
-      - name: Build static release
-        run: |
-          set -o pipefail
-          node scripts/build_static_release.mjs 2>&1 | tee /tmp/build.log
+      - run: python3 -m py_compile server.py src/predict_indexer.py src/predict_protocol.py
+
+  indexer-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/test_predict_indexer.py
+
+  rail-guards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/test_predict_rail.py
+
+  static-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node scripts/build_static_release.mjs
