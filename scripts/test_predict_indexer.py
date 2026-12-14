@@ -188,3 +188,36 @@ print(json.dumps({
   'daoRaw':fa['daoFeeRaw'],
   'creatorRaw':fa['creatorFeeRaw']
 },indent=2))
+
+
+# Completed history must still ingest newly-arrived head transactions.
+orig_rpc=idx._rpc
+orig_fetch=idx._fetch_transaction
+orig_db=idx.DB
+tmp2=tempfile.TemporaryDirectory()
+idx.DB=pathlib.Path(tmp2.name)/'predict-index.json'
+phase={'n':0}
+def live_rpc(cluster,method,params,timeout=18):
+    assert method=='getSignaturesForAddress'
+    before=(params[1] or {}).get('before')
+    if before:
+        return []
+    return ([{'signature':'live2'},{'signature':'live1'}] if phase['n'] else [{'signature':'live1'}])
+def live_fetch(cluster,signature):
+    slot={'live1':10,'live2':11}[signature]
+    return signature,tx(slot=slot,success=True,swap=True)
+idx._rpc=live_rpc
+idx._fetch_transaction=live_fetch
+first_live=idx.sync_market_history('mainnet-beta',MARKET,page_size=5,max_pages=2,reset=True)
+assert first_live['historyComplete'] is True
+assert first_live['indexedTransactions']==1
+phase['n']=1
+second_live=idx.sync_market_history('mainnet-beta',MARKET,page_size=5,max_pages=2)
+assert second_live['historyComplete'] is True
+assert second_live['indexedTransactions']==2
+assert second_live['successfulSwaps']==2
+idx._rpc=orig_rpc
+idx._fetch_transaction=orig_fetch
+idx.DB=orig_db
+tmp2.cleanup()
+print(json.dumps({'continuousHeadRefresh':'PASS','indexedTransactions':second_live['indexedTransactions']},indent=2))
