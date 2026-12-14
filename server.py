@@ -396,6 +396,21 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e: return self.send_json({'error':'invalid_json','detail':str(e)},400)
         p=urllib.parse.urlparse(self.path).path
         try:
+            if p=='/api/v1/admin/keys':
+                expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
+                if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
+                return self.send_json(partner_api.issue_key(
+                    payload.get('tenant'),payload.get('name'),payload.get('scopes'),payload.get('plan','developer'),
+                    payload.get('expiresAt'),payload.get('metadata')
+                ),201)
+            if p=='/api/v1/admin/keys/revoke':
+                expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
+                if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
+                return self.send_json(partner_api.revoke_key(payload.get('keyId')))
+            if p=='/api/v1/admin/keys/usage':
+                expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
+                if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
+                return self.send_json(partner_api.usage_summary(payload.get('keyId')))
             if p=='/api/v1/solana/swap-order':
                 authz=self.partner('solana:construct',p)
                 out=solana_finance.wallet_swap_order(
