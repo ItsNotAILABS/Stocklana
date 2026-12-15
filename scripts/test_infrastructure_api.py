@@ -20,6 +20,8 @@ checks={
   "no_wallet_authority_bypass":"X-Stocklana-Key" in server and "wallet/provider authorization remains separate" in partner,
   "sdk_client":"class StocklanaClient" in sdk and "predictEvidence" in sdk and "constructSwapOrder" in sdk,
   "quickstart":"/api/v1/predict/evidence" in docs and "usageReceipt" in docs and "X-Stocklana-Key" in docs,
+  "developer_portal_view":'id="view-developers"' in (ROOT/"index.html").read_text() and 'data-nav="developers"' in (ROOT/"index.html").read_text(),
+  "developer_portal_calls":"developerPartnerCall" in (ROOT/"src"/"app.js").read_text() and "developerIssueKey" in (ROOT/"src"/"app.js").read_text() and "/api/v1/admin/keys/list" in (ROOT/"src"/"app.js").read_text(),
 }
 failed=[k for k,v in checks.items() if not v]
 if failed: raise SystemExit("infrastructure api verification failed: "+", ".join(failed))
