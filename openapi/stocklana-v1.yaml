@@ -97,3 +97,27 @@ paths:
       responses:
         "201":
           description: Solana Pay request and usage receipt
+
+  /api/v1/webhooks:
+    get:
+      summary: List webhook subscriptions and delivery status
+      responses:
+        "200":
+          description: Webhook status and usage receipt
+    post:
+      summary: Create a signed webhook subscription
+      responses:
+        "201":
+          description: Subscription, one-time signing secret, and usage receipt
+  /api/v1/webhooks/disable:
+    post:
+      summary: Disable a webhook subscription
+      responses:
+        "200":
+          description: Disabled subscription and usage receipt
+  /api/v1/webhooks/test:
+    post:
+      summary: Emit an idempotent partner.test webhook event
+      responses:
+        "202":
+          description: Queued event and usage receipt

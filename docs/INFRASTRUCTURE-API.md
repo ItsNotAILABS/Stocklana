@@ -81,3 +81,58 @@ const stocklana = new StocklanaClient({
 const evidence = await stocklana.predictEvidence();
 console.log(evidence.data.evidenceCommitment);
 ```
+
+
+## Webhooks
+
+Partners can subscribe to Stocklana infrastructure events instead of polling.
+
+Available events:
+
+- `solana.swap_order.created`
+- `solana.pay_request.created`
+- `predict.evidence.requested`
+- `partner.test`
+
+Create a subscription:
+
+```http
+POST /api/v1/webhooks
+X-Stocklana-Key: sl_live_...
+Content-Type: application/json
+
+{
+  "url": "https://partner.example/webhooks/stocklana",
+  "eventTypes": ["solana.swap_order.created", "predict.evidence.requested"]
+}
+```
+
+The response reveals a `signingSecret` once. Stocklana derives the same secret from `STOCKLANA_WEBHOOK_ROOT_SECRET` and never stores the plaintext signing secret in the partner database.
+
+Webhook headers include:
+
+- `X-Stocklana-Event-Id`
+- `X-Stocklana-Event-Type`
+- `X-Stocklana-Webhook-Id`
+- `X-Stocklana-Timestamp`
+- `X-Stocklana-Signature: v1=<hmac-sha256>`
+
+Signature input:
+
+```
+timestamp + "." + raw_request_body
+```
+
+Retry policy uses exponential backoff for up to eight attempts. Every attempt gets a BLAKE2b-512 chained delivery receipt. After the eighth failed attempt the delivery moves to `DEAD_LETTER`.
+
+Webhook API routes:
+
+- `GET /api/v1/webhooks`
+- `POST /api/v1/webhooks`
+- `POST /api/v1/webhooks/disable`
+- `POST /api/v1/webhooks/test`
+
+Required scopes:
+
+- `webhooks:read`
+- `webhooks:write`

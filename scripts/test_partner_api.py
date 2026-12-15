@@ -53,3 +53,64 @@ except PermissionError as exc:
 api.DB=orig_db
 tmp.cleanup()
 print("partner api verification passed")
+
+
+# Webhook registration, signing, idempotency and delivery-receipt semantics.
+import os
+old_root=os.environ.get("STOCKLANA_WEBHOOK_ROOT_SECRET")
+os.environ["STOCKLANA_WEBHOOK_ROOT_SECRET"]="x"*48
+wh=api.create_webhook("acme-fintech","https://example.com/stocklana",["partner.test"],"test")
+assert wh["webhook"]["tenant"]=="acme-fintech"
+assert wh["signingSecret"].startswith("slwhsec_")
+event1=api.emit_event("acme-fintech","partner.test",{"ok":True},"idem-1")
+event2=api.emit_event("acme-fintech","partner.test",{"ok":True},"idem-1")
+assert event1["id"]==event2["id"]
+raw=api._delivery_body(event1)
+ts=int(time.time())
+sig=api._signature(wh["webhook"]["id"],ts,raw)
+assert api.verify_webhook_signature(wh["signingSecret"],ts,raw,sig)
+status=api.webhook_delivery_status("acme-fintech")
+assert len(status["subscriptions"])==1
+assert len(status["deliveries"])==1
+api.disable_webhook("acme-fintech",wh["webhook"]["id"])
+if old_root is None: os.environ.pop("STOCKLANA_WEBHOOK_ROOT_SECRET",None)
+else: os.environ["STOCKLANA_WEBHOOK_ROOT_SECRET"]=old_root
+print("webhook verification passed")
+
+
+# Delivery lifecycle: signed POST -> DELIVERED with chained receipt; failures schedule retry.
+class _FakeResponse:
+    status=204
+    def __enter__(self): return self
+    def __exit__(self,*args): return False
+
+orig_urlopen=api.urllib.request.urlopen
+captured={}
+def fake_urlopen(req,timeout=8):
+    captured['headers']=dict(req.header_items())
+    captured['body']=req.data
+    return _FakeResponse()
+api.urllib.request.urlopen=fake_urlopen
+delivery_id=next(iter(api._load()['deliveries']))
+delivered=api.deliver_once(delivery_id)
+assert delivered['status']=='DELIVERED'
+assert delivered['attempts']==1
+assert delivered['lastReceiptCommitment']
+assert any(k.lower()=='x-stocklana-signature' for k in captured['headers'])
+assert any(k.lower()=='x-stocklana-event-id' for k in captured['headers'])
+status=api.webhook_delivery_status("acme-fintech")
+assert status['deliveryReceiptHead']==delivered['lastReceiptCommitment']
+assert status['recentDeliveryReceipts'][0]['status']=='DELIVERED'
+
+# Create a second delivery and force transport failure.
+api.urllib.request.urlopen=lambda *args,**kwargs: (_ for _ in ()).throw(OSError('network-down'))
+event3=api.emit_event("acme-fintech","partner.test",{"retry":True},"idem-retry")
+delivery2=next(d for d in api._load()['deliveries'].values() if d['eventId']==event3['id'])
+retry=api.deliver_once(delivery2['id'])
+assert retry['status']=='RETRY'
+assert retry['attempts']==1
+assert retry['nextAttemptAt'] is not None
+assert retry['lastError']=='network-down'
+api.urllib.request.urlopen=orig_urlopen
+
+print("webhook delivery lifecycle passed")
