@@ -48,3 +48,19 @@ class StocklanaClient:
         for k,v in {"mint":mint,"label":label,"message":message,"memo":memo}.items():
             if v is not None: body[k]=v
         return self._request("/api/v1/solana/pay-request","POST",body)
+
+    def webhooks(self):
+        return self._request("/api/v1/webhooks")
+
+    def create_webhook(self, url, event_types=None, description=None, metadata=None):
+        return self._request("/api/v1/webhooks","POST",{
+            "url":url,"eventTypes":event_types,"description":description,"metadata":metadata
+        })
+
+    def disable_webhook(self, webhook_id):
+        return self._request("/api/v1/webhooks/disable","POST",{"webhookId":webhook_id})
+
+    def test_webhook(self, data=None, idempotency_key=None):
+        return self._request("/api/v1/webhooks/test","POST",{
+            "data":data or {},"idempotencyKey":idempotency_key
+        })
