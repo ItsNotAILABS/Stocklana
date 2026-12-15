@@ -37,6 +37,7 @@
         <button data-nav="launch"><span class="nav-icon"><svg viewBox="0 0 24 24"><path d="m12 2 1.7 5.3L19 9l-5.3 1.7L12 16l-1.7-5.3L5 9l5.3-1.7Z"/><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8Z"/></svg></span>Launch</button>
         <button data-nav="lab"><span class="nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg></span>Market Lab</button>
         <button data-nav="infrastructure"><span class="nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M10.5 12.5 6.5 16M13.5 12.5l4 3.5"/></svg></span>System</button>
+        <button data-nav="developers"><span class="nav-icon"><svg viewBox="0 0 24 24"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></svg></span>Developers</button>
         <button data-nav="coverage"><span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M12 3 20 6v6c0 4.5-3 7.7-8 9-5-1.3-8-4.5-8-9V6Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg></span>Proof</button>
       </div>
       <button class="neo-rail-promo" data-nav="cmesh" aria-label="Open CMESH platform token">
@@ -827,7 +828,83 @@
         </div>
       </section>
 
-      <section class="view docs-view" id="view-docs">
+            <section class="view developer-view" id="view-developers">
+        <div class="developer-hero">
+          <div>
+            <span class="kicker">STOCKLANA INFRASTRUCTURE</span>
+            <h1>Build fintech on top of the rails.</h1>
+            <p>One versioned API for Solana payments, PreStocks, PREDICT market evidence, market data, and wallet-authorized transaction construction. Partner keys control API access—not user wallets.</p>
+            <div class="developer-hero-actions">
+              <button class="primary" id="developerLoadCapabilities">Test API</button>
+              <a class="ghost" href="./openapi/stocklana-v1.yaml" target="_blank" rel="noopener">OpenAPI 3.1 ↗</a>
+              <a class="ghost" href="./docs/INFRASTRUCTURE-API.md" target="_blank" rel="noopener">Integration guide ↗</a>
+            </div>
+          </div>
+          <div class="developer-runtime-card">
+            <span class="status live">V1</span>
+            <b>Stocklana Infrastructure</b>
+            <small>Solana · PREDICT · PreStocks · Payments</small>
+            <div><span>Auth</span><strong>X-Stocklana-Key</strong></div>
+            <div><span>Receipts</span><strong>BLAKE2b-512</strong></div>
+            <div><span>Authority</span><strong>Wallet stays separate</strong></div>
+          </div>
+        </div>
+
+        <div class="developer-product-grid">
+          <article class="developer-product-card lime"><small>01 / MARKET INTELLIGENCE</small><h3>PREDICT evidence API</h3><p>Discovered markets, receipt-derived swaps, exact fees, DAO/creator fee split, stable evidence commitment, and latest Solana signatures.</p><code>GET /api/v1/predict/evidence</code></article>
+          <article class="developer-product-card cyan"><small>02 / TOKENIZED EQUITIES</small><h3>PreStocks data</h3><p>Expose the current eligible PreStocks universe without duplicating Stocklana’s normalization and strict eligibility layer.</p><code>GET /api/v1/prestocks</code></article>
+          <article class="developer-product-card violet"><small>03 / SOLANA EXECUTION</small><h3>Swap construction</h3><p>Build provider-prepared swap orders while the end user keeps signing authority in their own wallet.</p><code>POST /api/v1/solana/swap-order</code></article>
+          <article class="developer-product-card teal"><small>04 / PAYMENTS</small><h3>Solana Pay construction</h3><p>Create payment requests with recipient, mint, amount, reference, memo, and verification semantics.</p><code>POST /api/v1/solana/pay-request</code></article>
+        </div>
+
+        <div class="developer-console-grid">
+          <section class="developer-console">
+            <div class="developer-console-head"><div><span class="kicker">PARTNER TEST CONSOLE</span><h2>Use a partner key</h2></div><span id="developerApiStatus" class="status neutral">NOT TESTED</span></div>
+            <label>API key<input id="developerApiKey" type="password" autocomplete="off" placeholder="sl_live_..." /></label>
+            <div class="developer-console-actions">
+              <button class="primary" id="developerCapabilitiesBtn">Capabilities</button>
+              <button class="ghost" id="developerEvidenceBtn">PREDICT evidence</button>
+              <button class="ghost" id="developerPrestocksBtn">PreStocks</button>
+            </div>
+            <pre id="developerApiOutput">Enter a partner key to call the live /api/v1 surface.</pre>
+          </section>
+
+          <section class="developer-console developer-admin-console">
+            <div class="developer-console-head"><div><span class="kicker">OWNER / ADMIN</span><h2>Issue integration access</h2></div><span class="status neutral">SECRET REQUIRED</span></div>
+            <label>Admin token<input id="developerAdminToken" type="password" autocomplete="off" placeholder="STOCKLANA_PARTNER_ADMIN_TOKEN" /></label>
+            <div class="developer-admin-fields">
+              <label>Tenant<input id="developerTenant" placeholder="acme-fintech" /></label>
+              <label>Name<input id="developerPartnerName" placeholder="Acme Fintech" /></label>
+              <label>Plan<select id="developerPlan"><option value="developer">Developer</option><option value="growth">Growth</option><option value="enterprise">Enterprise</option></select></label>
+              <label>Scopes<input id="developerScopes" value="capabilities:read,predict:read,prestocks:read,markets:read" /></label>
+            </div>
+            <div class="developer-console-actions">
+              <button class="primary" id="developerIssueKeyBtn">Issue key</button>
+              <button class="ghost" id="developerListKeysBtn">List keys</button>
+            </div>
+            <div id="developerIssuedKey" class="developer-issued-key" hidden></div>
+            <div id="developerKeyList" class="developer-key-list"></div>
+          </section>
+        </div>
+
+        <section class="developer-sdk-grid">
+          <article><span class="kicker">JAVASCRIPT</span><h3>Drop-in SDK</h3><pre>import { StocklanaClient } from "./sdk/stocklana.js";
+
+const sl = new StocklanaClient({
+  baseUrl: "https://your-api",
+  apiKey: process.env.STOCKLANA_API_KEY
+});
+
+const proof = await sl.predictEvidence();</pre><a href="./sdk/stocklana.js" target="_blank" rel="noopener">Open JS SDK ↗</a></article>
+          <article><span class="kicker">PYTHON</span><h3>Backend SDK</h3><pre>from stocklana import StocklanaClient
+
+sl = StocklanaClient(API_URL, API_KEY)
+proof = sl.predict_evidence()</pre><a href="./sdk/stocklana.py" target="_blank" rel="noopener">Open Python SDK ↗</a></article>
+          <article><span class="kicker">PLANS</span><h3>Commercial limits</h3><div class="developer-plans"><div><b>Developer</b><span>60 rpm</span><small>10k/day</small></div><div><b>Growth</b><span>300 rpm</span><small>100k/day</small></div><div><b>Enterprise</b><span>2,000 rpm</span><small>1M/day</small></div></div></article>
+        </section>
+      </section>
+
+<section class="view docs-view" id="view-docs">
         <div class="docs-hero">
           <div><span class="kicker">STOCKLANA KNOWLEDGE BASE</span><h1>Understand the whole loop.</h1><p>Stocklana turns eligible tokenized equities into programmable, wallet-owned financial objects. This guide is the judge path, architecture map, and operating manual in one place.</p><div class="docs-hero-actions"><button class="primary" data-nav="home">Open the product</button><a class="ghost" href="./README.md" target="_blank" rel="noopener">Read full README</a></div></div>
           <div class="docs-proof"><span class="status live">SOURCE OF TRUTH</span><b>One app. One account fabric.</b><small>Phantom signs. Solana settles. Stocklana coordinates. Every external action requires a real receipt.</small></div>

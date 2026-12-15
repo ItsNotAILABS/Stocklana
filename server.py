@@ -165,7 +165,7 @@ class Handler(SimpleHTTPRequestHandler):
         if CORS_ORIGIN:
             self.send_header('Access-Control-Allow-Origin',CORS_ORIGIN)
             self.send_header('Vary','Origin')
-            self.send_header('Access-Control-Allow-Headers','Authorization, Content-Type, X-Stocklana-Session')
+            self.send_header('Access-Control-Allow-Headers','Authorization, Content-Type, X-Stocklana-Session, X-Stocklana-Key, X-Stocklana-Admin, X-Request-Id, Idempotency-Key')
             self.send_header('Access-Control-Allow-Methods','GET, POST, OPTIONS')
         super().end_headers()
     def do_OPTIONS(self):
@@ -407,6 +407,10 @@ class Handler(SimpleHTTPRequestHandler):
                 expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
                 if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
                 return self.send_json(partner_api.revoke_key(payload.get('keyId')))
+            if p=='/api/v1/admin/keys/list':
+                expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
+                if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
+                return self.send_json({'keys':partner_api.list_keys(payload.get('tenant'))})
             if p=='/api/v1/admin/keys/usage':
                 expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
                 if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)

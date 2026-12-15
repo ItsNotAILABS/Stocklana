@@ -138,7 +138,76 @@ async function judgeRedeem(){
  }catch(e){toast(String(e.message||e))}
 }
 
-function navigate(v){$$('.view').forEach(x=>x.classList.toggle('active',x.id===`view-${v}`));$$('[data-nav]').forEach(x=>x.classList.toggle('active',x.dataset.nav===v));if(v==='wallet')loadWalletCenter();if(v==='commerce'){loadCommerce();loadFundingPlan()}if(v==='play'){loadGames();renderJudgeLoop()}if(v==='cmesh')loadCmesh();if(v==='vault')loadVault();if(v==='home')loadV2Home();if(v==='credit')loadCredit();if(v==='portfolio')loadPortfolioPro();if(v==='agents'){loadAgents();loadMyAgents()}if(v==='coverage')loadCoverage();window.scrollTo({top:0,behavior:'smooth'})}
+
+async function developerPartnerCall(path){
+ const key=$('#developerApiKey')?.value?.trim();
+ if(!key)throw new Error('partner_api_key_required');
+ const response=await nativeFetch(apiUrl(path),{
+   headers:{'X-Stocklana-Key':key,'X-Request-Id':crypto.randomUUID?.()||String(Date.now())},
+   cache:'no-store'
+ });
+ const payload=await response.json().catch(()=>({}));
+ if(!response.ok)throw new Error(payload.error||('partner_http_'+response.status));
+ return payload;
+}
+function developerRenderOutput(payload){
+ const out=$('#developerApiOutput');if(out)out.textContent=JSON.stringify(payload,null,2);
+ const status=$('#developerApiStatus');if(status){status.textContent='CONNECTED';status.className='status live'}
+}
+async function developerRun(path){
+ try{developerRenderOutput(await developerPartnerCall(path))}
+ catch(e){const status=$('#developerApiStatus');if(status){status.textContent='ERROR';status.className='status neutral'};const out=$('#developerApiOutput');if(out)out.textContent=String(e.message||e)}
+}
+function developerAdminHeaders(){
+ const token=$('#developerAdminToken')?.value?.trim();
+ if(!token)throw new Error('partner_admin_token_required');
+ return {'content-type':'application/json','X-Stocklana-Admin':token};
+}
+async function developerAdmin(path,body={}){
+ const response=await nativeFetch(apiUrl(path),{method:'POST',headers:developerAdminHeaders(),body:JSON.stringify(body)});
+ const payload=await response.json().catch(()=>({}));
+ if(!response.ok)throw new Error(payload.error||('admin_http_'+response.status));
+ return payload;
+}
+function renderDeveloperKeys(rows=[]){
+ const host=$('#developerKeyList');if(!host)return;
+ host.innerHTML=rows.length?rows.map(k=>`<div class="developer-key-row"><div><b>${k.name||k.tenant}</b><small>${k.tenant} · ${k.plan} · ${(k.scopes||[]).join(', ')}</small><small>${k.prefix||'—'} · ${k.status}</small></div><button class="ghost" data-dev-revoke="${k.id}" ${k.status!=='ACTIVE'?'disabled':''}>Revoke</button></div>`).join(''):'<div class="empty-card">No partner keys issued.</div>';
+ host.querySelectorAll('[data-dev-revoke]').forEach(b=>b.onclick=async()=>{
+   try{await developerAdmin('/api/v1/admin/keys/revoke',{keyId:b.dataset.devRevoke});await developerLoadKeys();toast('Partner key revoked')}
+   catch(e){toast(String(e.message||e))}
+ });
+}
+async function developerLoadKeys(){
+ try{
+   const tenant=$('#developerTenant')?.value?.trim()||null;
+   const payload=await developerAdmin('/api/v1/admin/keys/list',{tenant});
+   renderDeveloperKeys(payload.keys||[]);
+ }catch(e){toast(String(e.message||e))}
+}
+async function developerIssueKey(){
+ try{
+   const tenant=$('#developerTenant')?.value?.trim();
+   const name=$('#developerPartnerName')?.value?.trim();
+   const plan=$('#developerPlan')?.value||'developer';
+   const scopes=String($('#developerScopes')?.value||'').split(',').map(x=>x.trim()).filter(Boolean);
+   const payload=await developerAdmin('/api/v1/admin/keys',{tenant,name,plan,scopes});
+   const box=$('#developerIssuedKey');
+   if(box){box.hidden=false;box.innerHTML='<b>Copy this key now. It is only revealed once.</b><code>'+payload.apiKey+'</code><small>'+payload.key.tenant+' · '+payload.key.plan+'</small>'}
+   await developerLoadKeys();
+   toast('Partner key issued');
+ }catch(e){toast(String(e.message||e))}
+}
+function loadDeveloperPortal(){
+ const status=$('#developerApiStatus');if(status&&status.textContent==='NOT TESTED')status.className='status neutral';
+}
+$('#developerCapabilitiesBtn')?.addEventListener('click',()=>developerRun('/api/v1/capabilities'));
+$('#developerLoadCapabilities')?.addEventListener('click',()=>developerRun('/api/v1/capabilities'));
+$('#developerEvidenceBtn')?.addEventListener('click',()=>developerRun('/api/v1/predict/evidence?cluster=mainnet-beta'));
+$('#developerPrestocksBtn')?.addEventListener('click',()=>developerRun('/api/v1/prestocks'));
+$('#developerIssueKeyBtn')?.addEventListener('click',developerIssueKey);
+$('#developerListKeysBtn')?.addEventListener('click',developerLoadKeys);
+
+function navigate(v){$$('.view').forEach(x=>x.classList.toggle('active',x.id===`view-${v}`));$$('[data-nav]').forEach(x=>x.classList.toggle('active',x.dataset.nav===v));if(v==='wallet')loadWalletCenter();if(v==='commerce'){loadCommerce();loadFundingPlan()}if(v==='play'){loadGames();renderJudgeLoop()}if(v==='cmesh')loadCmesh();if(v==='vault')loadVault();if(v==='home')loadV2Home();if(v==='credit')loadCredit();if(v==='portfolio')loadPortfolioPro();if(v==='agents'){loadAgents();loadMyAgents()}if(v==='coverage')loadCoverage();if(v==='developers')loadDeveloperPortal();window.scrollTo({top:0,behavior:'smooth'})}
 $$('[data-nav]').forEach(b=>b.onclick=()=>navigate(b.dataset.nav));
 const globalActions=[
  {label:'Buy a company',sub:'PreStocks',nav:'markets'},
@@ -153,6 +222,7 @@ const globalActions=[
  {label:'Launch',sub:'Pons · Token-2022 · Meteora',nav:'launch'},
  {label:'Market Lab',sub:'Build programmable payoff markets',nav:'lab'},
  {label:'System',sub:'Settlement · accounting · infrastructure',nav:'infrastructure'},
+ {label:'Developers',sub:'API · SDK · partner access',nav:'developers'},
  {label:'Proof',sub:'Receipts · certification · track fit',nav:'coverage'}
 ];
 function buildGlobalSearchResults(q=''){
