@@ -64,6 +64,8 @@ def normalized_live_assets():
 
 _PREDICT_INDEXER_THREAD=None
 _PREDICT_INDEXER_STOP=threading.Event()
+_PARTNER_WEBHOOK_THREAD=None
+_PARTNER_WEBHOOK_STOP=threading.Event()
 
 def _embedded_predict_indexer_loop():
     cluster=os.getenv('STOCKLANA_PREDICT_INDEXER_CLUSTER','mainnet-beta').strip().lower()
@@ -126,6 +128,27 @@ def start_embedded_predict_indexer():
         daemon=True,
     )
     _PREDICT_INDEXER_THREAD.start()
+    return True
+
+
+def _partner_webhook_loop():
+    interval=max(2,int(os.getenv('STOCKLANA_WEBHOOK_DELIVERY_INTERVAL','5')))
+    while not _PARTNER_WEBHOOK_STOP.is_set():
+        try:
+            partner_api.deliver_pending(int(os.getenv('STOCKLANA_WEBHOOK_BATCH','50')))
+        except Exception:
+            pass
+        _PARTNER_WEBHOOK_STOP.wait(interval)
+
+def start_partner_webhooks():
+    global _PARTNER_WEBHOOK_THREAD
+    if os.getenv('STOCKLANA_WEBHOOKS','1')=='0':
+        return False
+    if _PARTNER_WEBHOOK_THREAD and _PARTNER_WEBHOOK_THREAD.is_alive():
+        return True
+    _PARTNER_WEBHOOK_STOP.clear()
+    _PARTNER_WEBHOOK_THREAD=threading.Thread(target=_partner_webhook_loop,name='stocklana-partner-webhooks',daemon=True)
+    _PARTNER_WEBHOOK_THREAD.start()
     return True
 
 def ensure_seed_markets():
@@ -255,7 +278,9 @@ class Handler(SimpleHTTPRequestHandler):
         if path=='/api/v1/predict/evidence':
             authz=self.partner('predict:read',path)
             cluster=(qs.get('cluster') or ['mainnet-beta'])[0]
-            return self.send_json({'data':predict_indexer.evidence_bundle(cluster),'usageReceipt':authz['receipt']})
+            data=predict_indexer.evidence_bundle(cluster)
+            partner_api.emit_event(authz['tenant'],'predict.evidence.requested',{'cluster':cluster,'evidenceCommitment':data.get('evidenceCommitment')},self.headers.get('X-Request-Id'))
+            return self.send_json({'data':data,'usageReceipt':authz['receipt']})
         if path=='/api/v1/predict/markets':
             authz=self.partner('predict:read',path)
             cluster=(qs.get('cluster') or ['mainnet-beta'])[0]
@@ -263,6 +288,9 @@ class Handler(SimpleHTTPRequestHandler):
         if path=='/api/v1/prestocks':
             authz=self.partner('prestocks:read',path)
             return self.send_json({'data':normalized_live_assets(),'usageReceipt':authz['receipt']})
+        if path=='/api/v1/webhooks':
+            authz=self.partner('webhooks:read',path)
+            return self.send_json({'data':partner_api.webhook_delivery_status(authz['tenant']),'usageReceipt':authz['receipt']})
         if path=='/api/v1/markets':
             authz=self.partner('markets:read',path)
             return self.send_json({'data':market_store.list_markets(),'usageReceipt':authz['receipt']})
@@ -415,12 +443,25 @@ class Handler(SimpleHTTPRequestHandler):
                 expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
                 if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
                 return self.send_json(partner_api.usage_summary(payload.get('keyId')))
+            if p=='/api/v1/webhooks':
+                authz=self.partner('webhooks:write',p)
+                out=partner_api.create_webhook(authz['tenant'],payload.get('url'),payload.get('eventTypes'),payload.get('description'),payload.get('metadata'))
+                return self.send_json({'data':out,'usageReceipt':authz['receipt']},201)
+            if p=='/api/v1/webhooks/disable':
+                authz=self.partner('webhooks:write',p)
+                out=partner_api.disable_webhook(authz['tenant'],payload.get('webhookId'))
+                return self.send_json({'data':out,'usageReceipt':authz['receipt']})
+            if p=='/api/v1/webhooks/test':
+                authz=self.partner('webhooks:write',p)
+                event=partner_api.emit_event(authz['tenant'],'partner.test',payload.get('data') or {},payload.get('idempotencyKey'))
+                return self.send_json({'data':event,'usageReceipt':authz['receipt']},202)
             if p=='/api/v1/solana/swap-order':
                 authz=self.partner('solana:construct',p)
                 out=solana_finance.wallet_swap_order(
                     payload.get('inputMint'),payload.get('outputMint'),payload.get('amountAtomic'),
                     payload.get('taker'),market_store.PRESTOCK_MINTS
                 )
+                partner_api.emit_event(authz['tenant'],'solana.swap_order.created',{'request':{'inputMint':payload.get('inputMint'),'outputMint':payload.get('outputMint'),'amountAtomic':payload.get('amountAtomic'),'taker':payload.get('taker')},'response':{'ready':out.get('ready'),'requestId':out.get('requestId')}},self.headers.get('Idempotency-Key') or self.headers.get('X-Request-Id'))
                 return self.send_json({'data':out,'usageReceipt':authz['receipt']})
             if p=='/api/v1/solana/pay-request':
                 authz=self.partner('payments:construct',p)
@@ -428,6 +469,7 @@ class Handler(SimpleHTTPRequestHandler):
                     payload.get('recipient'),payload.get('amount'),payload.get('mint',USDC_MINT),
                     payload.get('label','Stocklana Infrastructure'),payload.get('message','Payment'),payload.get('memo','')
                 )
+                partner_api.emit_event(authz['tenant'],'solana.pay_request.created',{'request':{'recipient':payload.get('recipient'),'amount':payload.get('amount'),'mint':payload.get('mint',USDC_MINT)},'response':{'reference':out.get('reference'),'url':out.get('url')}},self.headers.get('Idempotency-Key') or self.headers.get('X-Request-Id'))
                 return self.send_json({'data':out,'usageReceipt':authz['receipt']},201)
             if p=='/api/predict/indexer/rehydrate':
                 expected=os.getenv('STOCKLANA_INDEXER_TOKEN',''); supplied=self.headers.get('X-Stocklana-Indexer','')
@@ -725,4 +767,5 @@ class Handler(SimpleHTTPRequestHandler):
 if __name__=='__main__':
     ensure_seed_markets()
     start_embedded_predict_indexer()
+    start_partner_webhooks()
     p=argparse.ArgumentParser(); p.add_argument('--host',default='127.0.0.1'); p.add_argument('--port',type=int,default=5173); a=p.parse_args(); os.chdir(ROOT); print(f'Stocklana http://{a.host}:{a.port}'); ThreadingHTTPServer((a.host,a.port),Handler).serve_forever()
