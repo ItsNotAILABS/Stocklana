@@ -45,4 +45,18 @@ export class StocklanaClient {
       body: { recipient, amount, mint, label, message, memo },
     });
   }
+  webhooks() { return this.request("/api/v1/webhooks"); }
+  createWebhook({ url, eventTypes, description, metadata }) {
+    return this.request("/api/v1/webhooks", { method: "POST", body: { url, eventTypes, description, metadata } });
+  }
+  disableWebhook(webhookId) {
+    return this.request("/api/v1/webhooks/disable", { method: "POST", body: { webhookId } });
+  }
+  testWebhook(data = {}, idempotencyKey) {
+    return this.request("/api/v1/webhooks/test", {
+      method: "POST",
+      headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {},
+      body: { data, idempotencyKey },
+    });
+  }
 }
