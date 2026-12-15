@@ -53,3 +53,26 @@ except PermissionError as exc:
 api.DB=orig_db
 tmp.cleanup()
 print("partner api verification passed")
+
+
+# Webhook registration, signing, idempotency and delivery-receipt semantics.
+import os
+old_root=os.environ.get("STOCKLANA_WEBHOOK_ROOT_SECRET")
+os.environ["STOCKLANA_WEBHOOK_ROOT_SECRET"]="x"*48
+wh=api.create_webhook("acme-fintech","https://example.com/stocklana",["partner.test"],"test")
+assert wh["webhook"]["tenant"]=="acme-fintech"
+assert wh["signingSecret"].startswith("slwhsec_")
+event1=api.emit_event("acme-fintech","partner.test",{"ok":True},"idem-1")
+event2=api.emit_event("acme-fintech","partner.test",{"ok":True},"idem-1")
+assert event1["id"]==event2["id"]
+raw=api._delivery_body(event1)
+ts=int(time.time())
+sig=api._signature(wh["webhook"]["id"],ts,raw)
+assert api.verify_webhook_signature(wh["signingSecret"],ts,raw,sig)
+status=api.webhook_delivery_status("acme-fintech")
+assert len(status["subscriptions"])==1
+assert len(status["deliveries"])==1
+api.disable_webhook("acme-fintech",wh["webhook"]["id"])
+if old_root is None: os.environ.pop("STOCKLANA_WEBHOOK_ROOT_SECRET",None)
+else: os.environ["STOCKLANA_WEBHOOK_ROOT_SECRET"]=old_root
+print("webhook verification passed")
