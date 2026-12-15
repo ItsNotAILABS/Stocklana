@@ -153,6 +153,7 @@ const globalActions=[
  {label:'Launch',sub:'Pons · Token-2022 · Meteora',nav:'launch'},
  {label:'Market Lab',sub:'Build programmable payoff markets',nav:'lab'},
  {label:'System',sub:'Settlement · accounting · infrastructure',nav:'infrastructure'},
+ {label:'Developers',sub:'API · SDK · partner access',nav:'developers'},
  {label:'Proof',sub:'Receipts · certification · track fit',nav:'coverage'}
 ];
 function buildGlobalSearchResults(q=''){
