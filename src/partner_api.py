@@ -8,6 +8,8 @@ import time
 import uuid
 import urllib.request
 import urllib.error
+import calendar
+import datetime
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -17,9 +19,29 @@ DB=DATA/"partner-api.json"
 LOCK=threading.RLock()
 
 PLANS={
-    "developer":{"rpm":60,"daily":10000},
-    "growth":{"rpm":300,"daily":100000},
-    "enterprise":{"rpm":2000,"daily":1000000},
+    "developer":{"rpm":60,"daily":10000,"monthlyIncludedUnits":100000},
+    "growth":{"rpm":300,"daily":100000,"monthlyIncludedUnits":1000000},
+    "enterprise":{"rpm":2000,"daily":1000000,"monthlyIncludedUnits":10000000},
+}
+
+METER_BY_ROUTE={
+    "/api/v1/capabilities":"api.request",
+    "/api/v1/prestocks":"prestocks.read",
+    "/api/v1/markets":"markets.read",
+    "/api/v1/predict/markets":"predict.markets.read",
+    "/api/v1/predict/evidence":"predict.evidence",
+    "/api/v1/solana/swap-order":"solana.swap_order",
+    "/api/v1/solana/pay-request":"solana.pay_request",
+    "/api/v1/webhooks":"webhooks.api",
+    "/api/v1/webhooks/disable":"webhooks.api",
+    "/api/v1/webhooks/test":"webhooks.api",
+}
+
+PRODUCTS={
+    "data":{"meters":["api.request","prestocks.read","markets.read"],"default":True},
+    "predict":{"meters":["predict.markets.read","predict.evidence"],"default":True},
+    "solana":{"meters":["solana.swap_order","solana.pay_request"],"default":False},
+    "webhooks":{"meters":["webhooks.api","webhook.delivery"],"default":False},
 }
 DEFAULT_SCOPES=[
     "capabilities:read",
@@ -40,6 +62,9 @@ def _default():
         "deliveries":{},
         "deliveryReceipts":[],
         "deliveryReceiptHead":"0"*128,
+        "organizations":{},
+        "billingEvents":{},
+        "billingReceiptHead":"0"*128,
         "updatedAt":None,
     }
 
@@ -53,6 +78,7 @@ def _load():
     base.setdefault("receiptHead","0"*128)
     base.setdefault("webhooks",{});base.setdefault("events",{});base.setdefault("deliveries",{})
     base.setdefault("deliveryReceipts",[]);base.setdefault("deliveryReceiptHead","0"*128)
+    base.setdefault("organizations",{});base.setdefault("billingEvents",{});base.setdefault("billingReceiptHead","0"*128)
     return base
 
 def _save(data):
@@ -69,6 +95,151 @@ def _public(rec):
 
 def _plan(name):
     return PLANS.get(str(name or "developer"),PLANS["developer"])
+
+
+def _default_entitlements(plan):
+    base={"data","predict"}
+    if plan in {"growth","enterprise"}: base.add("solana")
+    if plan=="enterprise": base.add("webhooks")
+    return sorted(base)
+
+def create_organization(tenant,display_name=None,plan="developer",entitlements=None,metadata=None):
+    tenant=str(tenant or "").strip()
+    if not tenant: raise ValueError("tenant_required")
+    if plan not in PLANS: raise ValueError("invalid_partner_plan")
+    with LOCK:
+        db=_load()
+        if tenant in db["organizations"]: raise ValueError("organization_exists")
+        rec={
+            "tenant":tenant,
+            "displayName":str(display_name or tenant),
+            "plan":plan,
+            "entitlements":sorted(set(entitlements or _default_entitlements(plan))),
+            "status":"ACTIVE",
+            "createdAt":int(time.time()),
+            "metadata":metadata or {},
+        }
+        unknown=[x for x in rec["entitlements"] if x not in PRODUCTS]
+        if unknown: raise ValueError("invalid_entitlement:"+unknown[0])
+        db["organizations"][tenant]=rec;_save(db);return dict(rec)
+
+def ensure_organization(tenant,display_name=None,plan="developer"):
+    with LOCK:
+        db=_load();existing=db["organizations"].get(str(tenant))
+    if existing:return dict(existing)
+    return create_organization(tenant,display_name,plan)
+
+def organization(tenant):
+    rec=_load()["organizations"].get(str(tenant))
+    if not rec: raise KeyError("organization_not_found")
+    return dict(rec)
+
+def list_organizations():
+    rows=list(_load()["organizations"].values())
+    return sorted(rows,key=lambda x:int(x.get("createdAt") or 0),reverse=True)
+
+def update_organization_plan(tenant,plan,entitlements=None):
+    if plan not in PLANS: raise ValueError("invalid_partner_plan")
+    with LOCK:
+        db=_load();rec=db["organizations"].get(str(tenant))
+        if not rec: raise KeyError("organization_not_found")
+        new_entitlements=sorted(set(entitlements or _default_entitlements(plan)))
+        unknown=[x for x in new_entitlements if x not in PRODUCTS]
+        if unknown: raise ValueError("invalid_entitlement:"+unknown[0])
+        rec["plan"]=plan;rec["entitlements"]=new_entitlements;rec["updatedAt"]=int(time.time())
+        for key in db["keys"].values():
+            if key.get("tenant")==tenant and key.get("status")=="ACTIVE": key["plan"]=plan
+        _save(db);return dict(rec)
+
+def _meter_for_route(route):
+    return METER_BY_ROUTE.get(str(route),"api.request")
+
+def _meter_product(meter):
+    for product,info in PRODUCTS.items():
+        if meter in info["meters"]: return product
+    return "data"
+
+def _append_billing_event(db,tenant,key_id,route,request_id,at=None,quantity=1,meter=None,source="api"):
+    at=int(at or time.time())
+    meter=meter or _meter_for_route(route)
+    product=_meter_product(meter)
+    idem=str(request_id or uuid.uuid4())
+    event_key=hashlib.sha256(f"{tenant}|{meter}|{idem}|{source}".encode()).hexdigest()
+    existing=db["billingEvents"].get(event_key)
+    if existing:return existing
+    org=db["organizations"].get(tenant)
+    if not org:
+        org={
+            "tenant":tenant,"displayName":tenant,"plan":"developer",
+            "entitlements":_default_entitlements("developer"),"status":"ACTIVE","createdAt":at,"metadata":{}
+        }
+        db["organizations"][tenant]=org
+    if product not in set(org.get("entitlements") or []):
+        raise PermissionError("partner_product_not_entitled")
+    prev=db.get("billingReceiptHead") or "0"*128
+    event={
+        "id":"bill_"+uuid.uuid4().hex[:20],
+        "tenant":tenant,
+        "keyId":key_id,
+        "meter":meter,
+        "product":product,
+        "quantity":int(quantity),
+        "route":route,
+        "requestId":idem,
+        "source":source,
+        "at":at,
+        "prevCommitment":prev,
+    }
+    event["commitment"]=hashlib.blake2b(json.dumps(event,sort_keys=True,separators=(",",":")).encode(),digest_size=64).hexdigest()
+    db["billingEvents"][event_key]=event
+    db["billingReceiptHead"]=event["commitment"]
+    return event
+
+def _period_bounds(period=None):
+    if period:
+        year,month=[int(x) for x in str(period).split("-",1)]
+    else:
+        now=datetime.datetime.now(datetime.timezone.utc);year,month=now.year,now.month
+    start=datetime.datetime(year,month,1,tzinfo=datetime.timezone.utc)
+    last=calendar.monthrange(year,month)[1]
+    end=datetime.datetime(year,month,last,23,59,59,tzinfo=datetime.timezone.utc)
+    return f"{year:04d}-{month:02d}",int(start.timestamp()),int(end.timestamp())
+
+def billing_summary(tenant,period=None):
+    db=_load();org=db["organizations"].get(str(tenant))
+    if not org: raise KeyError("organization_not_found")
+    period,start,end=_period_bounds(period)
+    events=[e for e in db["billingEvents"].values() if e.get("tenant")==tenant and start<=int(e.get("at") or 0)<=end]
+    meters={}
+    for event in events:
+        meter=event["meter"];meters[meter]=meters.get(meter,0)+int(event.get("quantity") or 0)
+    total=sum(meters.values());included=int(_plan(org.get("plan")).get("monthlyIncludedUnits") or 0)
+    return {
+        "tenant":tenant,"period":period,"plan":org.get("plan"),"entitlements":org.get("entitlements") or [],
+        "meters":dict(sorted(meters.items())),"totalUnits":total,
+        "includedUnits":included,"overageUnits":max(0,total-included),
+        "billingReceiptHead":db.get("billingReceiptHead"),
+    }
+
+def billing_export(tenant,period=None):
+    summary=billing_summary(tenant,period)
+    db=_load();_,start,end=_period_bounds(summary["period"])
+    events=sorted([
+        e for e in db["billingEvents"].values()
+        if e.get("tenant")==tenant and start<=int(e.get("at") or 0)<=end
+    ],key=lambda x:(int(x.get("at") or 0),str(x.get("id") or "")))
+    stable={
+        "version":1,"tenant":tenant,"period":summary["period"],"plan":summary["plan"],
+        "meters":summary["meters"],"totalUnits":summary["totalUnits"],
+        "includedUnits":summary["includedUnits"],"overageUnits":summary["overageUnits"],
+        "eventCommitments":[e["commitment"] for e in events],
+    }
+    return {
+        **stable,
+        "exportCommitment":hashlib.blake2b(json.dumps(stable,sort_keys=True,separators=(",",":")).encode(),digest_size=64).hexdigest(),
+        "events":events,
+        "pricing":"EXTERNAL_OR_CONFIGURED_BILLING_PROVIDER",
+    }
 
 def issue_key(tenant,name=None,scopes=None,plan="developer",expires_at=None,metadata=None):
     tenant=str(tenant or "").strip()
@@ -92,8 +263,11 @@ def issue_key(tenant,name=None,scopes=None,plan="developer",expires_at=None,meta
         "expiresAt":int(expires_at) if expires_at else None,
         "metadata":metadata or {},
     }
+    ensure_organization(tenant,name,plan)
     with LOCK:
-        db=_load();db["keys"][key_id]=rec;_save(db)
+        db=_load();org=db["organizations"].get(tenant)
+        rec["plan"]=org.get("plan",plan)
+        db["keys"][key_id]=rec;_save(db)
     return {"apiKey":raw,"key":_public(rec),"reveal":"ONCE"}
 
 def list_keys(tenant=None):
@@ -155,8 +329,20 @@ def authorize(raw_key,required_scope,route,request_id=None):
         now=int(time.time())
         if rec.get("expiresAt") and now>=int(rec["expiresAt"]): raise PermissionError("partner_key_expired")
         if not _scope_allowed(rec.get("scopes"),required_scope): raise PermissionError("partner_scope_denied")
+        org=db["organizations"].get(rec["tenant"])
+        if not org:
+            org={"tenant":rec["tenant"],"displayName":rec.get("name") or rec["tenant"],"plan":rec.get("plan","developer"),"entitlements":_default_entitlements(rec.get("plan","developer")),"status":"ACTIVE","createdAt":now,"metadata":{}}
+            db["organizations"][rec["tenant"]]=org
+        if org.get("status")!="ACTIVE": raise PermissionError("partner_organization_inactive")
+        meter=_meter_for_route(route);product=_meter_product(meter)
+        if product not in set(org.get("entitlements") or []): raise PermissionError("partner_product_not_entitled")
 
-        limits=_plan(rec.get("plan"))
+        request_id=str(request_id or uuid.uuid4())
+        existing=next((r for r in reversed(db["receipts"]) if r.get("keyId")==rec["id"] and r.get("route")==route and r.get("requestId")==request_id),None)
+        if existing:
+            return {"tenant":rec["tenant"],"keyId":rec["id"],"plan":org.get("plan",rec.get("plan")),"scopes":rec["scopes"],"receipt":existing,"limits":_plan(org.get("plan",rec.get("plan"))),"idempotentReplay":True}
+
+        limits=_plan(org.get("plan",rec.get("plan")))
         minute=str(now//60);day=str(now//86400)
         minute_key=_usage_key(rec["id"],"m"+minute)
         day_key=_usage_key(rec["id"],"d"+day)
@@ -173,21 +359,23 @@ def authorize(raw_key,required_scope,route,request_id=None):
             "keyId":rec["id"],
             "scope":required_scope,
             "route":route,
-            "requestId":str(request_id or uuid.uuid4()),
+            "requestId":request_id,
             "at":now,
             "minuteUsage":minute_count+1,
             "minuteLimit":limits["rpm"],
             "dailyUsage":day_count+1,
             "dailyLimit":limits["daily"],
         })
+        billing_event=_append_billing_event(db,rec["tenant"],rec["id"],route,request_id,now)
         _save(db)
         return {
             "tenant":rec["tenant"],
             "keyId":rec["id"],
-            "plan":rec["plan"],
+            "plan":org.get("plan",rec["plan"]),
             "scopes":rec["scopes"],
             "receipt":receipt,
             "limits":limits,
+            "billingEvent":billing_event,
         }
 
 def usage_summary(key_id):
@@ -212,6 +400,8 @@ def capabilities():
         "auth":"X-Stocklana-Key",
         "keyFormat":"sl_live_<prefix>_<secret>",
         "plans":PLANS,
+        "products":PRODUCTS,
+        "meters":sorted(set(METER_BY_ROUTE.values())|{"webhook.delivery"}),
         "defaultScopes":DEFAULT_SCOPES,
         "receipts":"BLAKE2b-512 chained usage receipts",
         "webhooks":{
@@ -394,6 +584,7 @@ def deliver_once(delivery_id,timeout=8):
         delivery["lastError"]=error
         if error is None and status_code is not None and 200<=status_code<300:
             delivery["status"]="DELIVERED";delivery["deliveredAt"]=int(time.time());delivery["nextAttemptAt"]=None
+            _append_billing_event(db,delivery["tenant"],None,"webhook.delivery",delivery["id"],delivery["deliveredAt"],1,"webhook.delivery","webhook")
         elif attempt>=8:
             delivery["status"]="DEAD_LETTER";delivery["nextAttemptAt"]=None
         else:
