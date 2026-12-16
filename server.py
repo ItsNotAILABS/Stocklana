@@ -288,6 +288,17 @@ class Handler(SimpleHTTPRequestHandler):
         if path=='/api/v1/prestocks':
             authz=self.partner('prestocks:read',path)
             return self.send_json({'data':normalized_live_assets(),'usageReceipt':authz['receipt']})
+        if path=='/api/v1/billing':
+            authz=self.partner('billing:read',path)
+            period=(qs.get('period') or [None])[0]
+            return self.send_json({'data':partner_api.billing_summary(authz['tenant'],period),'usageReceipt':authz['receipt']})
+        if path=='/api/v1/billing/export':
+            authz=self.partner('billing:read',path)
+            period=(qs.get('period') or [None])[0]
+            return self.send_json({'data':partner_api.billing_export(authz['tenant'],period),'usageReceipt':authz['receipt']})
+        if path=='/api/v1/organization':
+            authz=self.partner('organization:read',path)
+            return self.send_json({'data':partner_api.organization(authz['tenant']),'usageReceipt':authz['receipt']})
         if path=='/api/v1/webhooks':
             authz=self.partner('webhooks:read',path)
             return self.send_json({'data':partner_api.webhook_delivery_status(authz['tenant']),'usageReceipt':authz['receipt']})
@@ -424,6 +435,22 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e: return self.send_json({'error':'invalid_json','detail':str(e)},400)
         p=urllib.parse.urlparse(self.path).path
         try:
+            if p=='/api/v1/admin/organizations':
+                expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
+                if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
+                return self.send_json(partner_api.create_organization(payload.get('tenant'),payload.get('displayName'),payload.get('plan','developer'),payload.get('entitlements'),payload.get('metadata')),201)
+            if p=='/api/v1/admin/organizations/list':
+                expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
+                if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
+                return self.send_json({'organizations':partner_api.list_organizations()})
+            if p=='/api/v1/admin/organizations/plan':
+                expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
+                if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
+                return self.send_json(partner_api.update_organization_plan(payload.get('tenant'),payload.get('plan'),payload.get('entitlements')))
+            if p=='/api/v1/admin/billing/export':
+                expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
+                if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
+                return self.send_json(partner_api.billing_export(payload.get('tenant'),payload.get('period')))
             if p=='/api/v1/admin/keys':
                 expected=os.getenv('STOCKLANA_PARTNER_ADMIN_TOKEN',''); supplied=self.headers.get('X-Stocklana-Admin','')
                 if not expected or not secrets.compare_digest(supplied,expected): return self.send_json({'error':'partner_admin_unauthorized'},401)
