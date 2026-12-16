@@ -149,6 +149,12 @@ def update_organization_plan(tenant,plan,entitlements=None):
         rec["plan"]=plan;rec["entitlements"]=new_entitlements;rec["updatedAt"]=int(time.time())
         for key in db["keys"].values():
             if key.get("tenant")==tenant and key.get("status")=="ACTIVE": key["plan"]=plan
+        if "webhooks" not in set(new_entitlements):
+            for webhook in db["webhooks"].values():
+                if webhook.get("tenant")==tenant and webhook.get("status")=="ACTIVE":
+                    webhook["status"]="DISABLED"
+                    webhook["disabledAt"]=int(time.time())
+                    webhook["disabledReason"]="product_entitlement_removed"
         _save(db);return dict(rec)
 
 def _meter_for_route(route):
@@ -584,7 +590,12 @@ def deliver_once(delivery_id,timeout=8):
         delivery["lastError"]=error
         if error is None and status_code is not None and 200<=status_code<300:
             delivery["status"]="DELIVERED";delivery["deliveredAt"]=int(time.time());delivery["nextAttemptAt"]=None
-            _append_billing_event(db,delivery["tenant"],None,"webhook.delivery",delivery["id"],delivery["deliveredAt"],1,"webhook.delivery","webhook")
+            try:
+                billing_event=_append_billing_event(db,delivery["tenant"],None,"webhook.delivery",delivery["id"],delivery["deliveredAt"],1,"webhook.delivery","webhook")
+                delivery["billingEventCommitment"]=billing_event["commitment"]
+                delivery["billingMeterError"]=None
+            except Exception as billing_exc:
+                delivery["billingMeterError"]=str(billing_exc)
         elif attempt>=8:
             delivery["status"]="DEAD_LETTER";delivery["nextAttemptAt"]=None
         else:
