@@ -59,4 +59,11 @@ export class StocklanaClient {
       body: { data, idempotencyKey },
     });
   }
+  organization() { return this.request("/api/v1/organization"); }
+  billing(period) {
+    return this.request("/api/v1/billing" + (period ? "?period=" + encodeURIComponent(period) : ""));
+  }
+  billingExport(period) {
+    return this.request("/api/v1/billing/export" + (period ? "?period=" + encodeURIComponent(period) : ""));
+  }
 }
